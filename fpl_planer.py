@@ -419,12 +419,16 @@ CUP_NAME = {"efl-cup": "Ligacupen", "fa-cup": "FA-cupen", "champions-league": "C
 CUP_DAYS = 4           # cupmatch högst så här många dagar före en ligamatch = rotationsrisk
 
 
-def fetch_csv(url, name):
-    """Hämtar en CSV-fil (sparas i cachen). Returnerar rader eller None - får aldrig stoppa programmet."""
+def fetch_csv(url, name, permanent=False):
+    """Hämtar en CSV-fil (sparas i cachen). Returnerar rader eller None - får aldrig stoppa programmet.
+    permanent=True: en sparad kopia används utan ny hämtning (avslutade omgångar ändras inte)."""
     import csv, io
     os.makedirs(CACHE, exist_ok=True)
     fp = os.path.join(CACHE, name)
     text = None
+    if permanent and os.path.exists(fp) and os.path.getsize(fp) > 0:
+        with open(fp, encoding="utf-8") as fh:
+            return list(csv.DictReader(io.StringIO(fh.read())))
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=20) as r:
@@ -483,6 +487,111 @@ def load_cups(D):
             before = [(w, c) for w, c, _ in lst if c != "prem" and 0 < (when - w).total_seconds() <= CUP_DAYS * 86400]
             if before:
                 D.cups[t].setdefault(gw, []).extend(before)
+
+
+CORE_BASE = "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/{season}/By%20Tournament/{tour}/GW{gw}/{file}"
+EURO_TOURS = ("Champions%20League", "Europa%20League", "Conference%20League")
+PEN_XG = 0.76          # xG för en straff
+CORE_SUM = ("minutes_played", "xg", "xgot", "touches_opposition_box", "big_chances_missed", "total_shots",
+            "penalties_scored", "penalties_missed", "saves", "xgot_faced", "goals_prevented", "defensive_contributions")
+
+
+def load_core(D):
+    """Matchdata per spelare från FPL-Core-Insights: straffar, avslut, målvakter, fasta situationer och
+    Europaminuter. Frivilligt: misslyckas något fortsätter planeraren utan."""
+    D.core, D.core_ok, D.euro, D.team_pen, D.team_setxg = {}, False, {}, {}, {}
+    first = D.deadlines.get(1)
+    if not first:
+        return
+    season = f"{first.year}-{first.year + 1}"
+    done = list(range(1, D.last_done + 1))
+    jobs = [(g, "pms", CORE_BASE.format(season=season, tour="Premier%20League", gw=g, file="playermatchstats.csv"))
+            for g in done]
+    jobs += [(g, "m", CORE_BASE.format(season=season, tour="Premier%20League", gw=g, file="matches.csv")) for g in done]
+    euro_gws = sorted({D.last_done, D.next_gw} - {0})
+    for t in EURO_TOURS:
+        for g in euro_gws:
+            for fl in ("playermatchstats.csv", "matches.csv"):
+                jobs.append((g, ("e" if fl.startswith("p") else "em") + t[:2], CORE_BASE.format(season=season, tour=t, gw=g, file=fl)))
+    print("Hämtar matchdata (FPL-Core-Insights) ...")
+
+    def get(j):
+        g, kind, url = j
+        perm = kind in ("pms", "m") and g < D.last_done          # senaste omgången kan få rättelser
+        return fetch_csv(url, f"core_{season}_{kind}_GW{g}.csv", permanent=perm)
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        res = list(ex.map(get, jobs))
+    by_code = {t["code"]: tid for tid, t in D.teams.items()}
+    num = lambda x: f(x) if x not in (None, "") else 0.0
+    pen_att = {t: 0.0 for t in D.teams}
+    games = {t: 0 for t in D.teams}
+    setxg = {t: 0.0 for t in D.teams}
+    euro_kick = {}
+    euro_rows = []
+    for (g, kind, _), rows in zip(jobs, res):
+        if not rows:
+            continue
+        if kind == "pms":
+            D.core_ok = True
+            for r in rows:
+                try:
+                    i = int(float(r["player_id"]))
+                except (KeyError, ValueError):
+                    continue
+                if i not in D.players:
+                    continue
+                c = D.core.setdefault(i, {k: 0.0 for k in CORE_SUM})
+                for k in CORE_SUM:
+                    c[k] += num(r.get(k))
+                pen_att[D.club[i]] += num(r.get("penalties_scored")) + num(r.get("penalties_missed"))
+        elif kind == "m":
+            for r in rows:
+                if str(r.get("finished")).lower() != "true":
+                    continue
+                for side in ("home", "away"):
+                    try:
+                        t = by_code.get(int(float(r.get(f"{side}_team") or "nan")))
+                    except ValueError:
+                        t = None
+                    if t:
+                        games[t] += 1
+                        setxg[t] += num(r.get(f"{side}_xg_set_play"))
+        elif kind.startswith("em"):
+            for r in rows:
+                ko = parse_time(r.get("kickoff_time", ""))
+                if ko and r.get("match_id"):
+                    euro_kick[r["match_id"]] = ko
+        elif kind.startswith("e"):
+            euro_rows += rows
+    for t in D.teams:
+        D.team_pen[t] = (pen_att[t] + 0.12 * 5) / (games[t] + 5)        # krymps mot ligasnittet ~0,12 per match
+        D.team_setxg[t] = setxg[t] / games[t] if games[t] else 0.0
+    gw0 = D.gws[0]
+    for r in euro_rows:
+        try:
+            i = int(float(r["player_id"]))
+        except (KeyError, ValueError):
+            continue
+        ko, mins = euro_kick.get(r.get("match_id")), num(r.get("minutes_played"))
+        if i not in D.players or not ko or mins <= 0:
+            continue
+        nxt = [k for k in D.kick[D.club[i]].get(gw0, []) if k]
+        if nxt and 0 < (min(nxt) - ko).total_seconds() <= 3.2 * 86400:
+            D.euro[i] = max(D.euro.get(i, 0), int(mins))
+    if not D.core_ok:
+        print("  ! kunde inte hämta matchdata, fortsätter utan")
+
+
+def core_rates(D, i):
+    """npxG, xGOT och touches i straffområdet per 90 från FPL-Core-Insights (None om data saknas)."""
+    c = getattr(D, "core", {}).get(i)
+    if not c or c["minutes_played"] < 90:
+        return None
+    m90 = c["minutes_played"] / 90
+    pens = c["penalties_scored"] + c["penalties_missed"]
+    return {"npxg90": max(0.0, c["xg"] - PEN_XG * pens) / m90, "xgot90": c["xgot"] / m90,
+            "box90": c["touches_opposition_box"] / m90, "pens": pens, "gp": c["goals_prevented"],
+            "gp90": c["goals_prevented"] / m90, "min": c["minutes_played"]}
 
 
 def strength_prior(D):
@@ -624,6 +733,12 @@ def player_features(D):
                     hit += f(s.get("defensive_contribution")) >= DC_THRESHOLD.get(pos, 99)
         dc_prior[pos] = hit / tot if tot else 0.0
     D.prior = prior
+    box = {pos: [] for pos in POS_NAME}
+    for i in D.players:
+        cr = core_rates(D, i)
+        if cr and cr["min"] >= 450:
+            box[D.pos[i]].append(cr["box90"])
+    box_mean = {pos: (sum(v) / len(v) if v else 0.0) for pos, v in box.items()}
     D.feat = {}
     for i, p in D.players.items():
         pos, team = D.pos[i], D.club[i]
@@ -672,6 +787,9 @@ def player_features(D):
         asm = clamp((sm + 80.0) / (sn + 1.0), 45.0, 90.0)
         p60 = clamp((s60 + 1.7) / (s60n + 2.0), 0.3, 0.98)
         pr = dict(prior[pos])
+        cr = core_rates(D, i)
+        if cr and f(p.get("minutes")) < 450 and box_mean.get(pos):   # få minuter: touches i straffområdet styr xG-priorn
+            pr["expected_goals"] *= clamp(math.sqrt(cr["box90"] / box_mean[pos]), 0.6, 1.8)
         hp = getattr(D, "hist_prior", {}).get(i)
         if hp:                                   # förra säsongen väger mer än positionssnittet
             pr.update({k: 0.85 * v for k, v in hp.items()})
@@ -682,10 +800,18 @@ def player_features(D):
             return (W[k] + old[k] + pr.get(k, 0.0) * prior_min / 90.0) / mins90
 
         xg90 = 0.85 * rate("expected_goals") + 0.15 * rate("goals_scored")
+        pen90 = 0.0
+        c = getattr(D, "core", {}).get(i)
+        if c and c["minutes_played"] >= 90:                # straffar flyttas till den som tar dem nu
+            own = PEN_XG * (c["penalties_scored"] + c["penalties_missed"]) / (c["minutes_played"] / 90)
+            xg90 = max(0.0, xg90 - 0.85 * own)
+        if p.get("penalties_order") == 1 and getattr(D, "core_ok", False):   # bara när egna straffar dragits bort
+            pen90 = PEN_XG * getattr(D, "team_pen", {}).get(team, 0.0)
+        xg90 += 0.85 * pen90
         xa90 = 0.85 * rate("expected_assists") + 0.15 * rate("assists")
         D.feat[i] = {
             "pstart": pstart, "psub": psub, "asm": asm, "p60": p60,
-            "xg90": xg90, "xa90": xa90, "bonus90": rate("bonus"), "saves90": rate("saves") if pos == 1 else 0.0,
+            "xg90": xg90, "xa90": xa90, "pen90": pen90, "bonus90": rate("bonus"), "saves90": rate("saves") if pos == 1 else 0.0,
             "yc90": rate("yellow_cards"), "rc90": rate("red_cards"),
             "dc_hit": (dch + 2.0 * dc_prior.get(pos, 0.0)) / (dcn + 2.0) if pos in DC_THRESHOLD else 0.0,
             "dc90": rate("defensive_contribution"),
@@ -2652,11 +2778,15 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                 row.append(pct(ft_["dc_hit"]))
             if pos == 1:
                 row.append(f"{ft_['saves90']:.1f}")
+            cr = core_rates(D, i)
+            if D.core_ok:
+                row += ([f"{cr['npxg90']:.2f}", f"{cr['xgot90']:.2f}", f"{cr['box90']:.1f}"] if cr else ["–", "–", "–"])
             row += [f"{D.xp_h[i] / (D.cost[i] / 10):.2f}", f"{D.glob_own[i] * 100:.1f}%", signed(net, 0) + "k",
                     f"<span class='mut'>{'-'.join(str(m) for m in ft_['recent_min'])}</span>", esc(", ".join(extra))]
             rows.append(row)
         heads = ["Spelare", "xP", f"GW{gw0}", "Pris", "Start", "xG/90", "xA/90"] + (["DC"] if pos in DC_THRESHOLD else []) \
-            + (["Rädd/90"] if pos == 1 else []) + ["xP/£", "Ägd", "Netto", "Minuter", "Fasta"]
+            + (["Rädd/90"] if pos == 1 else []) + (["npxG/90", "xGOT/90", "Box/90"] if D.core_ok else []) \
+            + ["xP/£", "Ägd", "Netto", "Minuter", "Fasta"]
         k_own = heads.index("Ägd")                       # Ägd flyttas till femte kolumnen
         order = [0, 1, 2, 3, k_own] + [k for k in range(4, len(heads)) if k != k_own]
         heads = [heads[k] for k in order]
@@ -2668,6 +2798,19 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     val.sort(key=lambda i: -D.xp_h[i] / (D.cost[i] / 10))
     vrows = [[player_cell(D, i), f"<b>{D.xp_h[i] / (D.cost[i] / 10):.2f}</b>", f"{D.xp_h[i]:.1f}"] for i in val[:12]]
     stat_html += f'<details><summary>Mest poäng per miljon <small>ordinarie</small></summary><div class="in">{table(["Spelare", "xP/£", "xP"], vrows, num=(1, 2))}</div></details>'
+    if D.core_ok:
+        gks = [i for i in D.players if POS[i] == 1 and core_rates(D, i) and core_rates(D, i)["min"] >= 450]
+        gks.sort(key=lambda i: -core_rates(D, i)["gp"])
+        grows = [[player_cell(D, i), f"<b>{core_rates(D, i)['gp']:+.1f}</b>", f"{core_rates(D, i)['gp90']:+.2f}",
+                  f"{D.feat[i]['saves90']:.1f}"] for i in gks[:12]]
+        stat_html += ('<details><summary>Målvakter: räddade mål över förväntat <small>säsong</small></summary><div class="in">'
+                      + table(["Målvakt", "Mål", "Per 90", "Rädd/90"], grows, num=(1, 2, 3))
+                      + '<div class="note">Insläppta mål jämfört med vad skottens kvalitet (xGOT) borde ge. Plus = bättre än väntat.</div></div></details>')
+        srows = sorted(D.teams, key=lambda t: -D.team_setxg.get(t, 0))
+        srows = [[f"{badge(D, t)}{esc(D.teams[t]['name'])}", f"<b>{D.team_setxg[t]:.2f}</b>", f"{D.team_pen.get(t, 0):.2f}"] for t in srows[:10]]
+        stat_html += ('<details><summary>Fasta situationer per lag <small>xG per match</small></summary><div class="in">'
+                      + table(["Lag", "Fasta xG", "Straffar"], srows, num=(1, 2))
+                      + '<div class="note">Bra för försvarare som tar hörnor eller nickar in dem.</div></div></details>')
     stat_html = (f'<section id="stats"><h2>Statistik <small>xP {nh} omg.</small></h2>{stat_html}'
                  '<div class="note">Start = chans att starta. DC = andel starter med defensiva bidrag över tröskeln (+2 p). '
                  'Pris ↑/↓ = trolig prisändring i natt (nettoköp i förhållande till antal ägare). Netto = köpt minus sålt denna omgång i tusental. Kolumnen Spelare står still när du sveper.</div></section>')
@@ -2695,6 +2838,10 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         if yr:
             issues.append(f"{yr['yc']} gula kort – ett till före GW{yr['cut']} ger {yr['ban']} matchs avstängning "
                           f"(risk {pct(yr['p'])} inom planen)")
+        if i in getattr(D, "euro", {}):
+            issues.append(f'<span class="tag t-warn">Europa i veckan</span> {D.euro[i]} min i Europa högst 3 dagar före ligamatchen')
+        if p.get("penalties_order") == 1:
+            issues.append(f'<span class="tag t-dif">Straffskytt</span> +{D.feat[i].get("pen90", 0):.2f} xG/90 från straffar')
         if issues:
             flags += f'<div class="it"><div>{player_cell(D, i)}<div class="s" style="margin-top:4px">{"<br>".join(issues)}</div></div></div>'
     flags = f'<div class="card list">{flags}</div>' if flags else '<div class="card mut">Inget att anmärka.</div>'
@@ -2734,7 +2881,8 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     stamp = datetime.now(timezone.utc)
     foot = (f'<div class="foot">FPL-planeraren {VERSION} · Optimerare: {esc(getattr(D, "engine", "snabbsökning"))} · <span data-ts="{stamp.isoformat()}">uppdaterad {sv_dag(stamp, True)}</span>.<br>'
             'xP = förväntade poäng från egen modell med FPL:s poängregler: speltid, xG/xA, nollor och insläppta mål från lagens xG, '
-            'räddningar, defensiva bidrag, bonus, kort och skador. Cup- och Europamatcher från FPL Core Insights (visas, ändrar inte xP). '
+            'räddningar, defensiva bidrag, bonus, kort och skador. Matchdata: <a href="https://github.com/olbauday/FPL-Core-Insights">FPL-Core-Insights</a> '
+            '(cupmatcher, straffar, avslut, målvakter). '
             f'Fria byten {"angivet av dig" if cfg.get("_ft_manual") else "beräknat från historiken"}, '
             f'bank {"angiven av dig" if cfg.get("_bank_manual") else "från FPL"}. Planen är ett förslag, inte en garanti.</div>')
     return f"""<!doctype html><html lang="sv"><head><meta charset="utf-8">
@@ -2809,6 +2957,7 @@ def main():
     D = load_all(cfg, horizon)
     POS, CLUB = D.pos, D.club
     load_cups(D)
+    load_core(D)
     focus = focus_league(D, cfg)
     if focus and cfg.get("league_focus") != focus:   # första gången: byt till huvudligan
         cfg["league"], cfg["league_focus"] = focus, focus
