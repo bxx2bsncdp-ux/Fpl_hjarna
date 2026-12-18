@@ -17,6 +17,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       CI: "true"
       FPL_TEAM_ID: ${{ secrets.FPL_TEAM_ID }}   # valfritt: annars används team_id i fpl_installningar.json
@@ -29,6 +30,18 @@ jobs:
 
       - name: Installera pulp (valfritt, exakt optimering av Wildcard/Free Hit)
         run: pip install -r requirements.txt || echo "pulp saknas - lokal sökning används"
+
+      - name: Hämta open-fpl-solver (Apache-2.0, fäst version)
+        uses: actions/checkout@v4
+        with:
+          repository: solioanalytics/open-fpl-solver
+          ref: ec65f5e2b2be34441cb4b2a9efafea1ec0fe3b79
+          path: solver
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Installera solvern
+        run: cd solver && uv sync || echo "solvern kunde inte installeras - snabbsökning används"
 
       - uses: actions/cache@v4
         with:

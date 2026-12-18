@@ -335,6 +335,7 @@ def load_all(cfg, horizon):
 
 def load_manager(D, cfg, cur):
     team_id = int(cfg["team_id"])
+    D.team_id = team_id
     print("Hämtar ditt lag ...")
     D.entry = fetch(f"entry/{team_id}/")
     D.hist = fetch(f"entry/{team_id}/history/")
@@ -374,6 +375,7 @@ def load_manager(D, cfg, cur):
         now = D.cost[i]
         b = buy.get(i, now - D.players[i].get("cost_change_start", 0))
         D.sell[i] = b + (now - b) // 2 if now > b else now
+    D.buy = {i: buy.get(i, D.cost[i] - D.players[i].get("cost_change_start", 0)) for i in squad}
     D.squad = squad
     D.bank_api = bank
     D.value = sum(D.sell[i] for i in squad) + bank
@@ -1352,6 +1354,174 @@ def simulate(D, ft, bank, chips_at, avoid):
     return plan
 
 
+# ======================================================================= open-fpl-solver (valfri huvudmotor)
+
+SOLVER_DIR = os.environ.get("FPL_SOLVER_DIR") or os.path.join(HERE, "solver")
+SOLVER_NAME = "fplhjarna"
+CHIP_SOLVER = {"wildcard": "wc", "freehit": "fh", "bboost": "bb", "3xc": "tc"}
+SOLVER_CHIP = {"WC": "wildcard", "FH": "freehit", "BB": "bboost", "TC": "3xc"}
+
+
+def expected_minutes(D, i, gw, k):
+    ft = D.feat[i]
+    nfx = len(D.fix[D.club[i]][gw])
+    if not nfx:
+        return 0.0
+    per = ft["pstart"] * ft["asm"] + (1 - ft["pstart"]) * ft["psub"] * 22.0
+    return per * nfx * availability(D, D.players[i], gw, k) * D.ban_ok.get(i, {}).get(gw, 1.0)
+
+
+def solver_export(D, path, xp_tab=None):
+    """Vår xP i solverns format: ID, Name, Pos, Value, Team, {gw}_Pts, {gw}_xMins."""
+    import csv
+    xp_tab = xp_tab or D.xp
+    cols = ["ID", "Name", "Pos", "Value", "Team"]
+    for gw in D.gws:
+        cols += [f"{gw}_Pts", f"{gw}_xMins"]
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(cols)
+        for i, p in D.players.items():
+            row = [i, p["web_name"], "GDMF"[POS[i] - 1], D.cost[i] / 10, D.short[CLUB[i]]]
+            for k, gw in enumerate(D.gws):
+                m = expected_minutes(D, i, gw, k)
+                row += [round(xp_tab[gw][i], 3) if m > 0 else 0, round(m, 1)]
+            w.writerow(row)
+
+
+def solver_settings(D, ft, bank, chips_at, avoid, vals=None):
+    chip_limits = {"bb": 0, "wc": 0, "fh": 0, "tc": 0}
+    allowed = {}
+    for ch, a, b in D.chips_left:
+        c = CHIP_SOLVER[ch]
+        window = [g for g in D.gws if a <= g <= b]
+        if not window:
+            continue
+        if b <= D.gws[-1]:                                   # chipet går ut inom perioden: solvern väljer omgång
+            allowed[c] = window
+        else:                                                # annars bara där chipplanen säger att det lönar sig
+            gws = [g for g, ch2 in chips_at.items() if ch2 == ch and g in window]
+            if gws:
+                allowed[c] = gws
+        if allowed.get(c):
+            chip_limits[c] = 1
+    picks = [{"element": i, "purchase_price": D.buy.get(i, D.cost[i]), "selling_price": D.sell[i],
+              "element_type": POS[i]} for i in D.squad]
+    team = {"chips": [c for c in D.hist.get("chips", [])], "picks": picks, "team_id": D.team_id,
+            "transfers": {"bank": bank, "limit": ft, "made": 0}}
+    return {
+        "datasource": SOLVER_NAME, "team_data": "json_string", "team_json": json.dumps(team), "team_id": D.team_id,
+        "horizon": len(D.gws), "decay_base": 0.9,
+        "ft_value_list": {"2": 2.0, "3": 1.6, "4": 1.3, "5": 1.1}, "ft_use_penalty": 0.2,
+        "hit_cost": 4, "weekly_hit_limit": 2, "hit_limit": 3, "no_transfer_last_gws": 0, "xmin_lb": 200,
+        "chip_limits": chip_limits, "allowed_chip_gws": allowed, "use_wc": [], "use_bb": [], "use_fh": [], "use_tc": [],
+        "num_iterations": 3, "iteration_criteria": "this_gw_transfer_in_out", "secs": 90, "gap": 0.005,
+        "banned": list(avoid), "locked": [], "keep_top_ev_percent": 10, "ev_per_price_cutoff": 20,
+        "print_squads": False, "print_result_table": False, "print_transfer_chip_summary": False,
+        "export_image": 0, "verbose": False, "solutions_file": "",
+    }
+
+
+def plan_from_squads(D, ft, bank, weeks):
+    """Bygger samma planstruktur som simulate() från solverns trupper per omgång."""
+    plan, prev, base = [], list(D.squad), list(D.squad)
+    for k, (gw, w) in enumerate(weeks):
+        chip = w["chip"]
+        squad = w["squad"]
+        xp = D.xp[gw]
+        moves = pair_moves(D, prev, squad)
+        nt = len(moves)
+        hits = 0 if chip in ("wildcard", "freehit") else max(0, nt - ft)
+        step = {"gw": gw, "chip": chip, "ft_before": ft, "moves": moves, "hits": hits}
+        step["gain"] = (horizon_value(squad, D, k, true=True) - horizon_value(prev, D, k, true=True)) if moves else 0.0
+        xi = [i for i in w["xi"] if i in squad] or best_xi(squad, xp)[0]
+        bench = [i for i in w["bench"] if i in squad]
+        if len(xi) != 11 or len(bench) != 4:
+            xi, bench, _, _ = best_xi(squad, xp)
+        cap = w["cap"] if w["cap"] in xi else pick_captain(D, xi, xp)[0]
+        vice = w["vice"] if w["vice"] in xi and w["vice"] != cap else max((i for i in xi if i != cap), key=lambda i: xp[i])
+        pts = sum(xp[i] for i in xi) + xp[cap] * (2 if chip == "3xc" else 1)
+        pts += sum(xp[i] for i in bench) if chip == "bboost" else bench_cover(xi, bench, xp, D.p0[gw])
+        bank = w.get("bank", bank)
+        step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(squad), pts=pts - 4 * hits,
+                    bench_pts=sum(xp[i] for i in bench), cap_pts=xp[cap], safe_cap_pts=max(xp[i] for i in xi))
+        if chip in ("wildcard", "freehit"):
+            ft_next = ft
+        else:
+            ft_next = min(D.max_ft, max(0, ft - nt) + 1)
+        step["ft_after"] = ft = ft_next
+        plan.append(step)
+        prev = base if chip == "freehit" else squad
+        if chip != "freehit":
+            base = squad
+    return plan
+
+
+def run_solver(D, ft, bank, chips_at, avoid):
+    """Kör open-fpl-solver om den finns (GitHub Actions). Returnerar [plan för iter 0, 1, 2] eller None."""
+    import csv, subprocess, shutil, glob
+    run_dir = os.path.join(SOLVER_DIR, "run")
+    if not os.path.isfile(os.path.join(run_dir, "solve.py")) or not shutil.which("uv"):
+        return None
+    data_dir = os.path.join(SOLVER_DIR, "data")
+    res_dir = os.path.join(data_dir, "results")
+    os.makedirs(res_dir, exist_ok=True)
+    for old in glob.glob(os.path.join(res_dir, f"{SOLVER_NAME}_*.csv")):
+        os.remove(old)
+    solver_export(D, os.path.join(data_dir, f"{SOLVER_NAME}.csv"), getattr(D, "xp_mix", None))
+    cfg_path = os.path.join(data_dir, f"{SOLVER_NAME}_settings.json")
+    with open(cfg_path, "w", encoding="utf-8") as fh:
+        json.dump(solver_settings(D, ft, bank, chips_at, avoid), fh, ensure_ascii=False, indent=1)
+    try:
+        r = subprocess.run(["uv", "run", "python", "solve.py", "--config", cfg_path], cwd=run_dir,
+                           capture_output=True, text=True, timeout=420)
+    except Exception as e:
+        print(f"  ! solvern kunde inte köras ({e}), snabbsökning används")
+        return None
+    files = sorted(glob.glob(os.path.join(res_dir, f"{SOLVER_NAME}_*.csv")))
+    if r.returncode != 0 or not files:
+        print("  ! solvern misslyckades, snabbsökning används:", (r.stderr or r.stdout).strip().splitlines()[-1:])
+        return None
+    by_iter = {}
+    for fp in files:
+        it = int(os.path.splitext(fp)[0].rsplit("_", 1)[1])
+        by_iter[it] = fp
+    plans = []
+    for it in sorted(by_iter):
+        weeks = {}
+        with open(by_iter[it], encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                gw, pid = int(float(row["week"])), int(float(row["id"]))
+                if gw not in D.gws:
+                    continue
+                w = weeks.setdefault(gw, {"squad": [], "xi": [], "bench": [], "cap": None, "vice": None, "chip": None})
+                if float(row["squad"]) > 0.5:
+                    w["squad"].append(pid)
+                if float(row["lineup"]) > 0.5:
+                    w["xi"].append(pid)
+                elif float(row["bench"]) >= 0 and float(row["squad"]) > 0.5:
+                    w["bench"].append((float(row["bench"]), pid))
+                if float(row["captain"]) > 0.5:
+                    w["cap"] = pid
+                if float(row["vicecaptain"]) > 0.5:
+                    w["vice"] = pid
+                if row.get("chip"):
+                    w["chip"] = SOLVER_CHIP.get(row["chip"])
+        ok = True
+        for w in weeks.values():
+            w["bench"] = [p for _, p in sorted(w["bench"])]
+            if w["chip"] == "freehit" or len(w["squad"]) != 15:     # solvern markerar FH-laget i lineup/bench
+                w["squad"] = w["xi"] + w["bench"]
+            ok = ok and len(w["squad"]) == 15
+        if not ok or sorted(weeks) != D.gws:
+            continue
+        try:
+            plans.append(plan_from_squads(D, ft, bank, [(g, weeks[g]) for g in D.gws]))
+        except Exception as e:
+            print(f"  ! kunde inte läsa solverns plan {it} ({e})")
+    return plans or None
+
+
 def chip_values(D, plan, avoid):
     vals = {c: {} for c in CHIP_NAME}
     for k, st in enumerate(plan):
@@ -1983,6 +2153,26 @@ def transfer_row(D, o, i, sell, done=False, gain=None):
             f'<div class="ar">→</div><div class="i">{esc(pname(D, i))}<small>{badge(D, CLUB[i])}{money(D.cost[i])}m · {esc(tshort(D, i))}{g}</small></div></div>')
 
 
+def alt_paths(D, plan):
+    """Solverns andra lösningar (iter 1–2): totalt xP och skillnad mot huvudplanen."""
+    alts = getattr(D, "alt_plans", [])
+    if not alts:
+        return ""
+    base = sum(s["pts"] for s in plan)
+    rows = ""
+    for n, ap in enumerate(alts, 1):
+        tot = sum(s["pts"] for s in ap)
+        first = ap[0]
+        what = ", ".join(f"{esc(pname(D, o))} → {esc(pname(D, i))}" for o, i in first["moves"]) or "spara"
+        steps = " · ".join(f'GW{s["gw"]}: {CHIP_NAME[s["chip"]] if s["chip"] else (str(len(s["moves"])) + " byte" if s["moves"] else "spara")}' for s in ap[1:])
+        rows += (f'<div class="it"><div><b>Väg {n + 1}</b><span class="s mut pc">GW{first["gw"]}: {what}</span>'
+                 f'<span class="s mut pc">{steps}</span></div><div class="r"><b>{tot:.0f}</b>'
+                 f'<span class="s mut pc">{tot - base:+.1f} xP</span></div></div>')
+    return (f'<details><summary>Andra vägar att gå <small>{len(alts)} st</small></summary><div class="in list">{rows}'
+            '<div class="note">Solverns näst bästa lösningar med ett annat första drag. xP utan avtagande vikt, så en väg kan '
+            'visa fler poäng men vara sämre när senare omgångar väger mindre.</div></div></details>')
+
+
 def sim_html(D, S):
     if not S:
         return ""
@@ -2280,7 +2470,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         tiles += (f'<a class="tile {CHIP_CLS.get(st["chip"], "")}" href="#gw{st["gw"]}"><b>GW{st["gw"]}</b>'
                   f'<span>{esc(what)}</span><i>{st["pts"]:.0f} xP</i></a>')
     plan_html = (f'<section id="plan"><h2>Plan {nh} omgångar <small>svep →</small></h2><div class="tl">{tiles}</div><div class="gws">{cards}</div>'
-                 f'<div class="note">Totalt {sum(s["pts"] for s in plan):.0f} xP GW{D.gws[0]}–{D.gws[-1]}, minuspoäng inräknade.</div></section>')
+                 f'<div class="note">Totalt {sum(s["pts"] for s in plan):.0f} xP GW{D.gws[0]}–{D.gws[-1]}, minuspoäng inräknade.</div>{alt_paths(D, plan)}</section>')
 
     # ---------------------------------------------------------------- kapten
     cands = sorted(now["squad"], key=lambda i: -xp0[i])[:6]
@@ -2542,7 +2732,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     head_links = ('<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="apple-touch-icon.png">'
                   if CI else "")
     stamp = datetime.now(timezone.utc)
-    foot = (f'<div class="foot">FPL-planeraren {VERSION} · <span data-ts="{stamp.isoformat()}">uppdaterad {sv_dag(stamp, True)}</span>.<br>'
+    foot = (f'<div class="foot">FPL-planeraren {VERSION} · Optimerare: {esc(getattr(D, "engine", "snabbsökning"))} · <span data-ts="{stamp.isoformat()}">uppdaterad {sv_dag(stamp, True)}</span>.<br>'
             'xP = förväntade poäng från egen modell med FPL:s poängregler: speltid, xG/xA, nollor och insläppta mål från lagens xG, '
             'räddningar, defensiva bidrag, bonus, kort och skador. Cup- och Europamatcher från FPL Core Insights (visas, ändrar inte xP). '
             f'Fria byten {"angivet av dig" if cfg.get("_ft_manual") else "beräknat från historiken"}, '
@@ -2669,7 +2859,13 @@ def main():
     far = far_chip_values(D, base_plan[-1]["squad"])
     chips_at, info = assign_chips(D, vals, far)
     print("Slutlig plan med chips (steg 3/3) ...")
-    plan = simulate(D, ft, bank, chips_at, avoid)
+    D.alt_plans, D.engine = [], "snabbsökning"
+    plans = run_solver(D, ft, bank, chips_at, avoid)
+    if plans:
+        plan, D.alt_plans, D.engine = plans[0], plans[1:], "open-fpl-solver (HiGHS)"
+        print(f"  Solvern gav {len(plans)} planer")
+    else:
+        plan = simulate(D, ft, bank, chips_at, avoid)
 
     alts = top_moves(D, D.squad, bank, D.sell, avoid)
     D.accuracy = model_accuracy(D)

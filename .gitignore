@@ -3,3 +3,4 @@ site/
 fpl_rapport.html
 __pycache__/
 *.png
+solver/
