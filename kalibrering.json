@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "created": "2026-12-18",
+  "source": "vaastav/Fantasy-Premier-League (MIT)",
+  "seasons": [
+    "2023-24",
+    "2024-25",
+    "2025-26",
+    "2026-27"
+  ],
+  "holdout": "2025-26",
+  "n_matches": 1240,
+  "n_player_matches": 30886,
+  "params": {
+    "DECAY_PLAYER": 0.85,
+    "OLDER_WEIGHT": 0.35,
+    "PRIOR_MIN": 270,
+    "DECAY_START": 0.6,
+    "DECAY_TEAM": 0.99,
+    "SIM_SCALE": 3.44
+  },
+  "fitted_all_data": {
+    "DECAY_PLAYER": 1.0,
+    "OLDER_WEIGHT": 1.0,
+    "PRIOR_MIN": 450,
+    "DECAY_START": 0.6,
+    "DECAY_TEAM": 0.99
+  },
+  "holdout_loss": {
+    "current": {
+      "takt": 0.04442988856035796,
+      "start": 0.5171718732927111,
+      "lag": 0.6097422264780232
+    },
+    "calibrated": {
+      "takt": 0.04435887140197908,
+      "start": 0.48514199381677425,
+      "lag": 0.6027085099559676
+    }
+  },
+  "used": {
+    "takt": false,
+    "start": true,
+    "lag": true
+  },
+  "sim_scale_per_season": [
+    3.66,
+    3.29,
+    3.36
+  ],
+  "leakage_test": "OK (12 omgångar)"
+}

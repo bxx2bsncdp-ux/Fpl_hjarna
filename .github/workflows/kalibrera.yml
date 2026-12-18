@@ -1,0 +1,38 @@
+name: Kalibrera modellen
+
+on:
+  schedule:
+    - cron: "41 3 2 * *"      # den 2:a varje månad
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kalibrera
+  cancel-in-progress: false
+
+jobs:
+  kalibrera:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: fpl_cache/kalibrering
+          key: kalibrering-${{ github.run_id }}
+          restore-keys: kalibrering-
+      - name: Läckagetest och kalibrering
+        run: python tools/kalibrera.py
+      - name: Spara kalibrering.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add kalibrering.json
+          if git diff --cached --quiet; then echo "Ingen ändring"; exit 0; fi
+          git commit -m "Kalibrering: nya konstanter"
+          for i in 1 2 3 4; do git pull --rebase && git push && break; sleep $((i * 5)); done

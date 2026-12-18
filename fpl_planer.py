@@ -45,6 +45,7 @@ STYLES = {"0": ("Säker", 0.0, 0.0), "1": ("Balans", 1.0, 0.3), "2": ("Chans", 2
 
 LIVE_GWS = 10          # antal spelade omgångar som hämtas i detalj
 DECAY_PLAYER = 0.85    # vikt per omgång bakåt för spelarform/speltid
+DECAY_START = 0.85     # vikt per omgång bakåt för startchansen
 DECAY_TEAM = 0.93      # vikt per omgång bakåt för lagstyrka
 OLDER_WEIGHT = 0.35    # vikt för säsongsdata äldre än LIVE_GWS
 PRIOR_MIN = 270        # minuter "låtsasdata" mot positionssnittet (krymper små urval)
@@ -411,6 +412,30 @@ def load_manager(D, cfg, cur):
     D.chips_used = sorted(D.hist.get("chips", []), key=lambda c: c["event"])
 
 # ======================================================================= lagstyrka
+
+
+# ======================================================================= kalibrering
+
+CALIB = os.path.join(HERE, "kalibrering.json")
+CALIB_BOUNDS = {"DECAY_PLAYER": (0.6, 1.0), "OLDER_WEIGHT": (0.0, 1.0), "PRIOR_MIN": (60, 1200),
+                "DECAY_START": (0.5, 1.0), "DECAY_TEAM": (0.7, 1.0), "SIM_SCALE": (1.2, 4.0)}
+
+
+def load_calibration():
+    """Läser kalibrering.json (från tools/kalibrera.py) och sätter konstanterna. Bara värden inom rimliga gränser."""
+    try:
+        with open(CALIB, encoding="utf-8") as fh:
+            c = json.load(fh)
+    except Exception:
+        return None
+    if c.get("version") != 1:
+        return None
+    g = globals()
+    for k, (lo, hi) in CALIB_BOUNDS.items():
+        v = (c.get("params") or {}).get(k)
+        if isinstance(v, (int, float)) and lo <= v <= hi:
+            g[k] = type(g[k])(v) if isinstance(g[k], int) else float(v)
+    return c
 
 
 # ======================================================================= andra modellen (SquadPilot)
@@ -875,11 +900,12 @@ def player_features(D):
                 continue
             s = D.live.get(gw, {}).get(i)
             w = DECAY_PLAYER ** max(0, D.last_done - gw)
+            ws = DECAY_START ** max(0, D.last_done - gw)
             st = f(s.get("starts")) if s else 0.0
             mins = f(s.get("minutes")) if s else 0.0
             recent_min.append(int(mins))
-            w_tm += w * tm
-            w_st += w * st
+            w_tm += ws * tm
+            w_st += ws * st
             if s:
                 for k in keys:
                     W[k] += w * f(s.get(k))
@@ -3367,6 +3393,8 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             '(cupmatcher, straffar, avslut, målvakter). '
             + (f'Andra modell: <a href="https://github.com/baliddeki/squadpilot-models">SquadPilot-models</a> (genererad {esc(D.sp_gen)}), '
                f'väger {int(getattr(D, "sp_weight", SP_W) * 100)} % i xP, plus matchodds och startchans för nya spelare. ' if getattr(D, "sp", None) else "")
+            + (f'Kalibrerad {esc(D.calib.get("created", ""))} på {D.calib.get("n_matches", 0)} matcher '
+               f'({", ".join(esc(x) for x in D.calib.get("seasons", []))}, data: vaastav/Fantasy-Premier-League). ' if getattr(D, "calib", None) else "")
             +
             f'Fria byten {"angivet av dig" if cfg.get("_ft_manual") else "beräknat från historiken"}, '
             f'bank {"angiven av dig" if cfg.get("_bank_manual") else "från FPL"}. Planen är ett förslag, inte en garanti.</div>')
@@ -3438,7 +3466,9 @@ def main():
     style_name, tol_move, tol_cap = STYLES.get(str(cfg.get("style", "1")), STYLES["1"])
 
     t0 = time.time()
+    calib = load_calibration()
     D = load_all(cfg, horizon)
+    D.calib = calib
     POS, CLUB = D.pos, D.club
     load_cups(D)
     load_core(D)
