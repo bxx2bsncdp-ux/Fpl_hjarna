@@ -6,5 +6,18 @@
   "huvudliga": "ÅsaFPL",
   "bank": null,
   "fria_byten": null,
-  "fria_byten_gw": null
+  "fria_byten_gw": null,
+  "league": 626946,
+  "league_focus": 626946,
+  "squadpilot": false,
+  "urls": {
+    "fpl_api": "https://fantasy.premierleague.com/api/",
+    "core_fixtures": "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/{season}/By%20Gameweek/GW{gw}/fixtures.csv",
+    "core_tournament": "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/{season}/By%20Tournament/{tour}/GW{gw}/{file}",
+    "squadpilot": "https://raw.githubusercontent.com/baliddeki/squadpilot-models/main/{file}",
+    "shirt": "https://fantasy.premierleague.com/dist/img/shirts/standard/shirt_{code}{gk}-66.webp",
+    "badge": "https://resources.premierleague.com/premierleague/badges/70/t{code}.png",
+    "font_css": "https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&display=swap",
+    "vaastav": "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}/gws/merged_gw.csv"
+  }
 }

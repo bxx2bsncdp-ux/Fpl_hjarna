@@ -27,7 +27,9 @@ from concurrent.futures import ThreadPoolExecutor
 VERSION = "3.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
-CACHE = os.path.join(HERE, "fpl_cache")
+DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
+DATA_PROC = os.path.join(HERE, "data", "processed")      # beräknade resultat (prognoser, kalibrering)
+CACHE = DATA_RAW
 REPORT = os.path.join(HERE, "fpl_rapport.html")
 SITE = os.path.join(HERE, "site")                       # GitHub Pages: site/index.html + site/img
 CI = os.environ.get("CI", "").lower() == "true"         # GitHub Actions: inga frågor, utdata till site/
@@ -43,6 +45,7 @@ CHIP_NAME = {"wildcard": "Wildcard", "freehit": "Free Hit", "bboost": "Bench Boo
 HUVUDLIGA = "ÅsaFPL"   # standard för "huvudliga" i fpl_installningar.json (namnet som det står i FPL)
 STYLES = {"0": ("Säker", 0.0, 0.0), "1": ("Balans", 1.0, 0.3), "2": ("Chans", 2.5, 0.8)}
 
+GRUND_MAX_AGE = 3600   # bootstrap-static och fixtures hämtas högst en gång i timmen
 LIVE_GWS = 10          # antal spelade omgångar som hämtas i detalj
 DECAY_PLAYER = 0.85    # vikt per omgång bakåt för spelarform/speltid
 DECAY_START = 0.85     # vikt per omgång bakåt för startchansen
@@ -159,6 +162,59 @@ def fetch_many(paths, permanent=False, workers=8, max_age=None):
     return out
 
 
+# Alla adresser kan ändras under "urls" i fpl_installningar.json; de här gäller om något saknas där.
+DEFAULT_URLS = {
+    "fpl_api": "https://fantasy.premierleague.com/api/",
+    "core_fixtures": "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/{season}/By%20Gameweek/GW{gw}/fixtures.csv",
+    "core_tournament": "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/{season}/By%20Tournament/{tour}/GW{gw}/{file}",
+    "squadpilot": "https://raw.githubusercontent.com/baliddeki/squadpilot-models/main/{file}",
+    "shirt": "https://fantasy.premierleague.com/dist/img/shirts/standard/shirt_{code}{gk}-66.webp",
+    "badge": "https://resources.premierleague.com/premierleague/badges/70/t{code}.png",
+    "font_css": "https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&display=swap",
+    "vaastav": "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}/gws/merged_gw.csv",
+}
+URL_GLOBALS = {"fpl_api": "API", "core_fixtures": "CORE_URL", "core_tournament": "CORE_BASE", "squadpilot": "SP_URL",
+               "shirt": "SHIRT_URL", "badge": "BADGE_URL", "font_css": "FONT_CSS_URL"}
+
+
+def apply_urls(c):
+    """Sätter adresserna från inställningarna (bara https-adresser godtas)."""
+    urls = dict(DEFAULT_URLS)
+    for k, v in (c.get("urls") or {}).items():
+        if k in urls and isinstance(v, str) and v.startswith("https://"):
+            urls[k] = v
+    g = globals()
+    for k, name in URL_GLOBALS.items():
+        g[name] = urls[k]
+    return urls
+
+
+def migrate_dirs():
+    """Flyttar sparade prognoser från den gamla mappen history/ till data/processed/prognoser/."""
+    old = os.path.join(HERE, "history")
+    if not os.path.isdir(old):
+        return
+    os.makedirs(HISTORY, exist_ok=True)
+    for name in os.listdir(old):
+        src, dst = os.path.join(old, name), os.path.join(HISTORY, name)
+        if name.endswith(".json") and not os.path.exists(dst):
+            try:
+                os.replace(src, dst)
+            except OSError:
+                pass
+    try:
+        os.rmdir(old)                     # tas bort om den är tom
+    except OSError:
+        pass
+    old_cal = os.path.join(HERE, "kalibrering.json")
+    if os.path.exists(old_cal) and not os.path.exists(CALIB):
+        os.makedirs(DATA_PROC, exist_ok=True)
+        try:
+            os.replace(old_cal, CALIB)
+        except OSError:
+            pass
+
+
 def load_cfg():
     try:
         with open(CONFIG) as fh:
@@ -169,8 +225,12 @@ def load_cfg():
     c.setdefault("bank", None)           # null = från FPL, annars miljoner (t.ex. 0.5)
     c.setdefault("fria_byten", None)     # null = beräknat, annars antal ...
     c.setdefault("fria_byten_gw", None)  # ... som bara gäller för den här omgången
+    c.setdefault("squadpilot", False)    # SquadPilot saknar licens: används bara om du slår på det själv
     if os.environ.get("FPL_TEAM_ID"):
         c["team_id"] = parse_team_id(os.environ["FPL_TEAM_ID"]) or c.get("team_id")
+    if os.environ.get("FPL_LEAGUE_ID", "").isdigit():
+        c["league"] = int(os.environ["FPL_LEAGUE_ID"])
+    apply_urls(c)
     return c
 
 
@@ -230,9 +290,12 @@ class Data:
 def load_all(cfg, horizon):
     D = Data()
     print("Hämtar spelare och lag ...")
-    boot = fetch("bootstrap-static/")
+    boot = fetch("bootstrap-static/", max_age=GRUND_MAX_AGE)
     print("Hämtar matchschema ...")
-    fixtures = fetch("fixtures/")
+    nx = next((e for e in boot.get("events", []) if e.get("is_next")), None)
+    if nx and parse_time(nx.get("deadline_time") or "") and parse_time(nx["deadline_time"]) <= datetime.now(timezone.utc):
+        boot = fetch("bootstrap-static/")                 # sparad kopia från före deadline: hämta ny direkt
+    fixtures = fetch("fixtures/", max_age=GRUND_MAX_AGE)
     events = boot["events"]
     nxt = next((e for e in events if e.get("is_next")), None)
     cur = next((e for e in events if e.get("is_current")), None)
@@ -347,11 +410,11 @@ def load_manager(D, cfg, cur):
     if not pick_gw:
         sys.exit("Ingen omgång har spelats än - API:t visar inget lag före GW1.")
     D.pick_gw = pick_gw
-    picks = fetch(f"entry/{team_id}/event/{pick_gw}/picks/")
+    picks = fetch(f"entry/{team_id}/event/{pick_gw}/picks/", permanent=True)   # ändras inte efter deadline
     D.active_chip = picks.get("active_chip")
     fh_weeks = {c["event"] for c in D.hist.get("chips", []) if c["name"] == "freehit"}
     if D.active_chip == "freehit" and pick_gw > 1:
-        prev = fetch(f"entry/{team_id}/event/{pick_gw - 1}/picks/")  # laget återställs efter Free Hit
+        prev = fetch(f"entry/{team_id}/event/{pick_gw - 1}/picks/", permanent=True)  # laget återställs efter Free Hit
         squad = [p["element"] for p in prev["picks"]]
         bank = prev["entry_history"]["bank"]                         # banken från samma omgång som truppen
     else:
@@ -416,7 +479,7 @@ def load_manager(D, cfg, cur):
 
 # ======================================================================= kalibrering
 
-CALIB = os.path.join(HERE, "kalibrering.json")
+CALIB = os.path.join(DATA_PROC, "kalibrering.json")
 CALIB_BOUNDS = {"DECAY_PLAYER": (0.6, 1.0), "OLDER_WEIGHT": (0.0, 1.0), "PRIOR_MIN": (60, 1200),
                 "DECAY_START": (0.5, 1.0), "DECAY_TEAM": (0.7, 1.0), "SIM_SCALE": (1.2, 4.0)}
 
@@ -469,7 +532,7 @@ def load_squadpilot(D):
     """SquadPilot-models: en andra, oberoende xP-modell (golv/tak, startchans), matchodds,
     chipstatistik och EO i toppen. Allt är valfritt - saknas eller passar inte filerna används bara egen modell."""
     D.sp, D.sp_odds, D.sp_eo, D.sp_priors, D.sp_gen, D.sp_eo_gen = {}, {}, {}, {}, "", ""
-    if os.environ.get("FPL_MOCK") or os.environ.get("FPL_NO_SP"):
+    if os.environ.get("FPL_MOCK") or os.environ.get("FPL_NO_SP") or not getattr(D, "use_sp", False):
         return
     first = D.deadlines.get(1)
     season = f"{first.year}-{str(first.year + 1)[2:]}" if first else ""
@@ -1890,7 +1953,7 @@ def assign_chips(D, vals, far=None):
 
 # ======================================================================= träffsäkerhet
 
-HISTORY = os.path.join(HERE, "history")
+HISTORY = os.path.join(DATA_PROC, "prognoser")
 
 
 def save_xp_history(D, plan):
@@ -1909,6 +1972,7 @@ def save_xp_history(D, plan):
         data = {"gw": gw, "taken_at": datetime.now(timezone.utc).isoformat(timespec="minutes"), "version": VERSION,
                 "ours": r2(ours), "squadpilot": r2((getattr(D, "xp_sp", {}) or {}).get(gw, {})),
                 "fpl_ep": r2({i: f(p.get("ep_next")) for i, p in D.players.items()}),
+                "fpl_ep_this": r2({i: f(p.get("ep_this")) for i, p in D.players.items()}),
                 "blend": r2(D.xp[gw]), "sp_weight": round(getattr(D, "sp_weight", SP_W), 2) if getattr(D, "sp", None) else 0,
                 "team_xp": round(st["pts"], 1), "xi": st["xi"], "cap": st["cap"]}
         with open(fp, "w") as fh:
@@ -3439,6 +3503,28 @@ def choose_league(D, cfg):
         cfg["league"] = None
 
 
+def source_defaults(D):
+    """Tomma resultat för alla valfria källor, så att sidan går att bygga även om en källa fallerar helt."""
+    D.cups = {t: {} for t in D.teams}
+    D.other_games = {t: [] for t in D.teams}
+    D.core, D.core_ok, D.euro, D.team_pen, D.team_setxg = {}, False, {}, {}, {}
+    D.sp, D.sp_odds, D.sp_eo, D.sp_priors, D.sp_gen, D.sp_eo_gen = {}, {}, {}, {}, "", ""
+    D.hist_prior = {}
+    D.ref = None
+    D.glob_own = {i: f(p.get("selected_by_percent")) / 100 for i, p in D.players.items()}
+
+
+def safe(fn, *args, reset=None):
+    """Kör en datakälla. Vid fel: varning, tomt resultat (källans standardvärden) - sidan visas ändå."""
+    try:
+        return fn(*args)
+    except Exception as e:
+        print(f"  ! {fn.__name__} misslyckades ({type(e).__name__}: {e}) - fortsätter utan")
+        if reset:
+            reset()
+        return None
+
+
 def main():
     global POS, CLUB
     quick = CI or (len(sys.argv) > 1 and sys.argv[1].lower().startswith("snabb"))
@@ -3466,13 +3552,16 @@ def main():
     style_name, tol_move, tol_cap = STYLES.get(str(cfg.get("style", "1")), STYLES["1"])
 
     t0 = time.time()
+    migrate_dirs()
     calib = load_calibration()
     D = load_all(cfg, horizon)
     D.calib = calib
+    D.use_sp = bool(cfg.get("squadpilot"))
+    source_defaults(D)
     POS, CLUB = D.pos, D.club
-    load_cups(D)
-    load_core(D)
-    load_squadpilot(D)
+    safe(load_cups, D)
+    safe(load_core, D)
+    safe(load_squadpilot, D)
     focus = focus_league(D, cfg)
     if focus and cfg.get("league_focus") != focus:   # första gången: byt till huvudligan
         cfg["league"], cfg["league_focus"] = focus, focus
@@ -3511,14 +3600,14 @@ def main():
     if unknown:
         print("  ! hittade inte:", ", ".join(unknown))
 
-    D.accuracy = model_accuracy(D)
+    D.accuracy = safe(model_accuracy, D) or []
     w = blend_weight(D.accuracy)
     if w is not None:
         D.sp_weight = w
-    load_history(D)
+    safe(load_history, D)
     print(f"Räknar xP för {len(D.players)} spelare över GW{D.gws[0]}-{D.gws[-1]} ...")
     project(D)
-    load_rivals(D, cfg)
+    safe(load_rivals, D, cfg, reset=lambda: setattr(D, "ref", None))
     set_style(D, tol_move, tol_cap)
     print("Planerar byten (steg 1/3) ...")
     base_plan = simulate(D, ft, bank, {}, avoid)
@@ -3544,8 +3633,8 @@ def main():
             sim = simulate_league(D, plan)
         except Exception as e:      # simuleringen får aldrig stoppa rapporten
             print(f"  ! ligasimuleringen misslyckades ({e})")
-    D.images = team_images(D)
-    D.fonts = font_files()
+    D.images = safe(team_images, D) or {}
+    D.fonts = safe(font_files) or {}
     write_output(D, build_report(D, plan, info, vals, bank, ft, cfg, style_name, alts, sim))
 
     now = plan[0]

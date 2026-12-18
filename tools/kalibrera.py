@@ -30,9 +30,21 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-OUT = os.path.join(ROOT, "kalibrering.json")
-CACHE = os.path.join(ROOT, "fpl_cache", "kalibrering")
+OUT = os.path.join(ROOT, "data", "processed", "kalibrering.json")   # beräknat resultat (läses av planeraren)
+CACHE = os.path.join(ROOT, "data", "raw", "vaastav")                 # rådata, sparas inte i repot
 URL = "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}/gws/merged_gw.csv"
+
+
+def url_from_config():
+    """Adressen kan ändras under urls.vaastav i fpl_installningar.json."""
+    try:
+        with open(os.path.join(ROOT, "fpl_installningar.json"), encoding="utf-8") as fh:
+            v = (json.load(fh).get("urls") or {}).get("vaastav")
+        if isinstance(v, str) and v.startswith("https://") and "{season}" in v:
+            return v
+    except Exception:
+        pass
+    return URL
 UA = "FPL-planeraren-kalibrering"
 
 LIVE_GWS = 10          # samma fönster som planeraren
@@ -83,7 +95,7 @@ def fetch(season, current=False):
         with open(fp, encoding="utf-8") as fh:
             return fh.read()
     try:
-        req = urllib.request.Request(URL.format(season=season), headers={"User-Agent": UA})
+        req = urllib.request.Request(url_from_config().format(season=season), headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=60) as r:
             text = r.read().decode("utf-8")
         with open(fp, "w", encoding="utf-8") as fh:
@@ -458,6 +470,7 @@ def main():
            "n_matches": n_matches, "n_player_matches": n_player, "params": params, "fitted_all_data": full,
            "holdout_loss": {"current": ld, "calibrated": lc}, "used": use, "sim_scale_per_season": [round(v, 2) for v in sc],
            "leakage_test": f"OK ({n} omgångar)"}
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2, ensure_ascii=False)
     print("\nParametrar:")

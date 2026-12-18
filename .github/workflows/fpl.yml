@@ -6,7 +6,7 @@ on:
   workflow_dispatch: {}              # knappen "Uppdatera nu" / Run workflow
 
 permissions:
-  contents: write    # sparar history/ (modellens xP per omgång)
+  contents: write    # sparar data/processed/ (modellens xP per omgång)
   pages: write
   id-token: write
 
@@ -45,20 +45,20 @@ jobs:
 
       - uses: actions/cache@v4
         with:
-          path: fpl_cache/
-          key: fpl-cache-${{ github.run_id }}
-          restore-keys: fpl-cache-
+          path: data/raw/
+          key: data-raw-${{ github.run_id }}
+          restore-keys: data-raw-
 
       - name: Kör planeraren
         run: python fpl_planer.py
 
-      - name: Spara history/
+      - name: Spara data/processed/ (prognoser)
         run: |
-          if [ -n "$(git status --porcelain history/ 2>/dev/null)" ]; then
+          if [ -n "$(git status --porcelain data/processed/ 2>/dev/null)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add history/
-            git commit -m "history: modellens xP"
+            git add data/processed/
+            git commit -m "prognoser: modellens xP"
             git push
           fi
 

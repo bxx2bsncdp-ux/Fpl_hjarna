@@ -24,7 +24,23 @@ senaste säsongerna plus den pågående, med data från [vaastav/Fantasy-Premier
 Varje prognos bygger bara på omgångar före den omgång som prognostiseras, och ett läckagetest kontrollerar det vid varje körning.
 Ett nytt värde används bara om det minskar felet med minst 0,5 % på den senaste avslutade säsongen, som hålls utanför valet.
 
-Resultatet sparas i `kalibrering.json`, som planeraren läser. Arbetsflödet `kalibrera.yml` kör det den 2:a varje månad.
+Resultatet sparas i `data/processed/kalibrering.json`, som planeraren läser. Arbetsflödet `kalibrera.yml` kör det den 2:a varje månad.
 
     python3 tools/kalibrera.py          # kalibrera
     python3 tools/kalibrera.py --test   # bara läckagetestet
+
+## Datakällor och mappar
+
+| Källa | Funktion | Används till |
+|---|---|---|
+| FPL:s API (`urls.fpl_api`) | `load_all`, `load_manager`, `load_rivals` | Spelare, matcher, ditt lag, ligan. `bootstrap-static` och `fixtures` hämtas högst en gång i timmen; uppställningar och live-poäng sparas för gott när omgången är klar |
+| FPL-Core-Insights (`urls.core_*`) | `load_cups`, `load_core` | Cup- och Europamatcher, straffar, avslut, målvakter |
+| vaastav/Fantasy-Premier-League (`urls.vaastav`, MIT) | `tools/kalibrera.py` | Bara kalibrering och backtest |
+| SquadPilot (`urls.squadpilot`) | `load_squadpilot` | Avstängd (`"squadpilot": false`): repot saknar licens |
+
+- `data/raw/` – rådata från källorna (cache, sparas inte i repot)
+- `data/processed/prognoser/` – alla källors prognoser per omgång (ep_next, ep_this, egen xP), sparade fram till deadline
+- `data/processed/kalibrering.json` – konstanter från kalibreringen
+
+Lag-id (`team_id`), liga-id (`league`) och alla adresser (`urls`) står i `fpl_installningar.json`. Varje valfri källa som
+misslyckas ger en varning och ett tomt resultat, så sidan byggs ändå.
