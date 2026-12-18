@@ -1868,22 +1868,58 @@ HISTORY = os.path.join(HERE, "history")
 
 
 def save_xp_history(D, plan):
-    """Sparar nästa omgångs xP (senaste körningen före deadline gäller) för att kunna jämföra med utfallet."""
+    """Sparar nästa omgångs prognoser från alla källor: egen modell, SquadPilot, FPL:s ep_next och blandningen.
+    Skrivs över vid varje körning fram till deadline, sedan rörs filen aldrig."""
     try:
         os.makedirs(HISTORY, exist_ok=True)
         gw = D.gws[0]
+        fp = os.path.join(HISTORY, f"xp_gw{gw}.json")
+        dl = parse_time(D.deadline)
+        if dl and datetime.now(timezone.utc) >= dl and os.path.exists(fp):
+            return
         st = plan[0]
-        data = {"gw": gw, "saved": datetime.now(timezone.utc).isoformat(timespec="minutes"), "version": VERSION,
-                "xp": {str(i): round(v, 2) for i, v in D.xp[gw].items() if v >= 0.5},
+        ours = getattr(D, "xp_ours", D.xp).get(gw, {})
+        r2 = lambda d: {str(i): round(v, 2) for i, v in d.items() if v >= 0.05}
+        data = {"gw": gw, "taken_at": datetime.now(timezone.utc).isoformat(timespec="minutes"), "version": VERSION,
+                "ours": r2(ours), "squadpilot": r2((getattr(D, "xp_sp", {}) or {}).get(gw, {})),
+                "fpl_ep": r2({i: f(p.get("ep_next")) for i, p in D.players.items()}),
+                "blend": r2(D.xp[gw]), "sp_weight": round(getattr(D, "sp_weight", SP_W), 2) if getattr(D, "sp", None) else 0,
                 "team_xp": round(st["pts"], 1), "xi": st["xi"], "cap": st["cap"]}
-        with open(os.path.join(HISTORY, f"xp_gw{gw}.json"), "w") as fh:
+        with open(fp, "w") as fh:
             json.dump(data, fh)
     except Exception as e:
         print(f"  ! kunde inte spara historik ({e})")
 
 
+def spearman(a, b):
+    """Rangkorrelation (Spearman) mellan två lika långa listor."""
+    def ranks(v):
+        o = sorted(range(len(v)), key=lambda k: v[k])
+        r = [0.0] * len(v)
+        k = 0
+        while k < len(o):
+            j = k
+            while j + 1 < len(o) and v[o[j + 1]] == v[o[k]]:
+                j += 1
+            for m in range(k, j + 1):
+                r[o[m]] = (k + j) / 2
+            k = j + 1
+        return r
+    if len(a) < 3:
+        return None
+    ra, rb = ranks(a), ranks(b)
+    ma, mb = sum(ra) / len(ra), sum(rb) / len(rb)
+    num = sum((x - ma) * (y - mb) for x, y in zip(ra, rb))
+    den = math.sqrt(sum((x - ma) ** 2 for x in ra) * sum((y - mb) ** 2 for y in rb))
+    return num / den if den else None
+
+
+ACC_SOURCES = (("ours", "Egen"), ("squadpilot", "SquadPilot"), ("fpl_ep", "FPL"), ("base", "Förra omg."))
+
+
 def model_accuracy(D, n=5):
-    """Jämför sparade xP med faktiska poäng för spelade omgångar (de senaste n)."""
+    """Jämför sparade prognoser med faktiska poäng för spelade och kontrollerade omgångar (de senaste n).
+    Per källa: snittfel (MAE) för spelare som spelade minst 1 minut, och rangkorrelation för de 100 med högst xP."""
     out = []
     if not os.path.isdir(HISTORY):
         return out
@@ -1894,21 +1930,46 @@ def model_accuracy(D, n=5):
             continue
         gw = int(m.group(1))
         live = D.live.get(gw)
-        if not live or gw > D.last_done:
+        if not live or gw > D.last_done or not D.events.get(gw, {}).get("data_checked"):
             continue
         try:
             with open(os.path.join(HISTORY, name)) as fh:
                 h = json.load(fh)
         except Exception:
             continue
-        err = [(v, f(live.get(int(i), {}).get("total_points"))) for i, v in h["xp"].items()]
-        if not err:
-            continue
-        mae = sum(abs(a - b) for a, b in err) / len(err)
-        bias = sum(b - a for a, b in err) / len(err)
-        out.append({"gw": gw, "n": len(err), "mae": mae, "bias": bias,
-                    "team_xp": h.get("team_xp"), "team_act": actual_team.get(gw)})
+        src = {k: {int(i): v for i, v in (h.get(k) or {}).items()} for k, _ in ACC_SOURCES if k != "base"}
+        if not src["ours"] and h.get("xp"):                 # äldre filer: bara egen xP
+            src["ours"] = {int(i): v for i, v in h["xp"].items()}
+        prev = D.live.get(gw - 1)
+        if prev:
+            src["base"] = {i: f(st.get("total_points")) for i, st in prev.items()}
+        played = [i for i, st in live.items() if f(st.get("minutes")) >= 1]
+        act = {i: f(live[i].get("total_points")) for i in played}
+        row = {"gw": gw, "n": len(played), "team_xp": h.get("team_xp"), "team_act": actual_team.get(gw), "mae": {}, "rho": {}, "bias": None}
+        ref = src.get("blend") and {int(i): v for i, v in (h.get("blend") or {}).items()} or src["ours"]
+        top = sorted(played, key=lambda i: -ref.get(i, 0.0))[:100]
+        for k, _ in ACC_SOURCES:
+            pr = src.get(k)
+            if not pr:
+                continue
+            row["mae"][k] = sum(abs(pr.get(i, 0.0) - act[i]) for i in played) / len(played) if played else None
+            row["rho"][k] = spearman([pr.get(i, 0.0) for i in top], [act[i] for i in top])
+            if k == "ours" and played:
+                row["bias"] = sum(act[i] - pr.get(i, 0.0) for i in played) / len(played)
+        if played and row["mae"]:
+            out.append(row)
     return sorted(out, key=lambda r: r["gw"])[-n:]
+
+
+def blend_weight(acc):
+    """Vikt för SquadPilot ur uppmätt träffsäkerhet: 1/MAE² normaliserat, mellan 0.2 och 0.7. None utan data."""
+    a = [r["mae"]["ours"] for r in acc if r["mae"].get("ours") and r["mae"].get("squadpilot")]
+    b = [r["mae"]["squadpilot"] for r in acc if r["mae"].get("ours") and r["mae"].get("squadpilot")]
+    if len(a) < 2:                    # en enda omgång är för mycket slump för att flytta vikten
+        return None
+    mo, ms = sum(a) / len(a), sum(b) / len(b)
+    w = (1 / ms ** 2) / (1 / mo ** 2 + 1 / ms ** 2)
+    return clamp(w, 0.2, 0.7)
 
 
 # ======================================================================= ligasimulering
@@ -3248,12 +3309,30 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     breakdown = table(["Spelare", "xP"] + [k.capitalize() for k in keys], brow, num=tuple(range(1, len(keys) + 2)), cls="stick")
     acc = getattr(D, "accuracy", [])
     if acc:
-        arows = [[f"GW{r['gw']}", f"{r['mae']:.2f}", signed(r["bias"], 2),
-                  (f"{r['team_xp']:.0f} / {r['team_act']}" if r.get("team_xp") is not None and r.get("team_act") is not None else "–")]
+        srcs = [(k, n) for k, n in ACC_SOURCES if any(r["mae"].get(k) is not None for r in acc)]
+        def cell(r, k):
+            v = r["mae"].get(k)
+            if v is None:
+                return "–"
+            best = min(x for x in r["mae"].values() if x is not None)
+            return f"<b>{v:.2f}</b>" if v == best else f"{v:.2f}"
+        arows = [[f"GW{r['gw']}"] + [cell(r, k) for k, _ in srcs]
+                 + [f"{r['rho']['ours']:.2f}" if r["rho"].get("ours") is not None else "–",
+                    signed(r["bias"], 2) if r.get("bias") is not None else "–",
+                    (f"{r['team_xp']:.0f} / {r['team_act']}" if r.get("team_xp") is not None and r.get("team_act") is not None else "–")]
                  for r in acc]
-        acc_html = (table(["Omgång", "Fel/spelare", "Snittfel", "Ditt lag xP / verkligt"], arows, num=(1, 2, 3))
-                    + '<div class="note">Fel/spelare = genomsnittlig miss i poäng per spelare (lägre är bättre). '
-                      'Snittfel över 0 = modellen var för försiktig, under 0 = för optimistisk.</div>')
+        avg = []
+        for k, _ in srcs:
+            v = [r["mae"][k] for r in acc if r["mae"].get(k) is not None]
+            avg.append(f"<b>{sum(v) / len(v):.2f}</b>" if v else "–")
+        arows.append(["Snitt"] + avg + ["", "", ""])
+        wtxt = (f" SquadPilot väger nu {getattr(D, 'sp_weight', SP_W) * 100:.0f} % i xP (1/fel², mellan 20 och 70 %)."
+                if getattr(D, "sp", None) else "")
+        acc_html = (table(["Omg."] + [n for _, n in srcs] + ["Rang", "Snittfel", "Lag xP/verkl."], arows,
+                          num=tuple(range(1, len(srcs) + 4)), cls="stick")
+                    + '<div class="note">Siffrorna = genomsnittlig miss i poäng per spelare som spelade (lägre är bättre, bäst i fet stil). '
+                      'Förra omg. = poängen från omgången innan, en enkel jämförelse. Rang = hur väl egen modell rangordnade de 100 med högst xP '
+                      '(1 = perfekt, 0 = slump). Snittfel över 0 = modellen var för försiktig, under 0 = för optimistisk.' + wtxt + '</div>')
     else:
         acc_html = ('<div class="mut s">Samlar data. Varje körning sparar modellens xP i mappen history; '
                     'när omgången är spelad jämförs de med verkliga poäng här.</div>')
@@ -3402,6 +3481,10 @@ def main():
     if unknown:
         print("  ! hittade inte:", ", ".join(unknown))
 
+    D.accuracy = model_accuracy(D)
+    w = blend_weight(D.accuracy)
+    if w is not None:
+        D.sp_weight = w
     load_history(D)
     print(f"Räknar xP för {len(D.players)} spelare över GW{D.gws[0]}-{D.gws[-1]} ...")
     project(D)
@@ -3423,7 +3506,6 @@ def main():
         plan = simulate(D, ft, bank, chips_at, avoid)
 
     alts = top_moves(D, D.squad, bank, D.sell, avoid)
-    D.accuracy = model_accuracy(D)
     save_xp_history(D, plan)
     sim = None
     if D.ref:
