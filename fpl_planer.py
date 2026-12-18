@@ -2044,6 +2044,9 @@ background:var(--card);border:1px solid var(--line);border-radius:14px;padding:6
 .cols:checked+.colbtn+.tblw .x{display:table-cell}
 .cols:focus-visible+.colbtn{outline:2px solid var(--acc);outline-offset:2px}
 .pc{display:block;margin-top:1px}
+.when{font-size:var(--t-s);color:var(--mut);margin:2px 2px 4px}
+.why{background:transparent;border:0;margin:0 0 4px}.why summary{min-height:44px;padding:6px 2px;font-size:13px;color:var(--acc)}
+.why ul{margin:0;padding:0 2px 8px 18px;font-size:13.5px}.why li{margin:3px 0}
 .wrapcell{white-space:normal !important;min-width:180px}
 details{background:var(--card);border:1px solid var(--line);border-radius:var(--r);margin:8px 0}
 summary{list-style:none;min-height:52px;padding:12px 16px;font-weight:750;display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer}
@@ -2277,6 +2280,105 @@ def transfer_row(D, o, i, sell, done=False, gain=None):
     g = f" · {gain:+.1f} xP" if gain is not None else ""
     return (f'<div class="tr{" done" if done else ""}"><div class="o">{esc(pname(D, o))}<small>{money(sell.get(o, D.cost[o]))}m · {esc(tshort(D, o))}</small></div>'
             f'<div class="ar">→</div><div class="i">{esc(pname(D, i))}<small>{badge(D, CLUB[i])}{money(D.cost[i])}m · {esc(tshort(D, i))}{g}</small></div></div>')
+
+
+# ----------------------------------------------------------------------- därför och när
+
+def nfmt(x, d=1):
+    """Svenskt decimaltecken."""
+    return f"{x:.{d}f}".replace(".", ",")
+
+
+def fx_words(D, team, gws):
+    out, easy = [], 0
+    for g in gws:
+        for o, h, d in D.fix[team].get(g, []):
+            out.append(D.short[o].upper() + " (h)" if h else D.short[o].lower() + " (b)")
+            easy += fx_diff(D, team, o, h, d) <= 2
+    return out, easy
+
+
+def started_of(D, i, n=5):
+    rm = D.feat[i]["recent_min"][-n:]
+    return sum(1 for m in rm if m >= 60), len(rm)
+
+
+def explain_move(D, plan, o, i, k=0):
+    """2–4 korta punkter med fakta om bytet o -> i i planens omgång k."""
+    gws = D.gws[k:]
+    tot = sum(D.xp[g][i] - D.xp[g][o] for g in gws)
+    nxt = D.xp[gws[0]][i] - D.xp[gws[0]][o]
+    pts = [f"+{nfmt(tot)} xP över {len(gws)} omgångar ({'+' if nxt >= 0 else '−'}{nfmt(abs(nxt))} nästa omgång)"]
+    words, easy = fx_words(D, CLUB[i], gws[:3])
+    if words:
+        lbl = {3: "tre lätta matcher", 2: "två lätta matcher", 1: "en lätt match"}.get(min(easy, 3), "")
+        pts.append(f"Spelar {', '.join(words)}" + (f": {lbl}" if lbl else ""))
+    po = D.players[o]
+    st, n = started_of(D, o)
+    if po.get("status", "a") != "a":
+        ch = po.get("chance_of_playing_next_round")
+        pts.append(f"{pname(D, o)} är {'osäker' if po.get('status') == 'd' else 'borta'}"
+                   + (f" ({ch} %)" if ch is not None else "") + f" och har startat {st} av {n}")
+    elif D.feat[o]["pstart"] < 0.7:
+        pts.append(f"{pname(D, o)} har startat {st} av {n} senaste")
+    e = eo_of(D, i)
+    if e < 0.3:
+        pts.append(f"Ägs av {pct(e)} {'i ligan' if D.ref else 'globalt'}. Du klättrar om han levererar")
+    return pts[:4]
+
+
+def explain_step(D, step, alts=None):
+    """Punkter för hela veckans drag: minuspoäng eller varför vi sparar."""
+    if step["hits"]:
+        return [f"−{4 * step['hits']} lönar sig: netto {'+' if step['gain'] - 4 * step['hits'] >= 0 else '−'}"
+                f"{nfmt(abs(step['gain'] - 4 * step['hits']))} efter minuspoängen"]
+    if not step["moves"] and not step["chip"]:
+        best = max((g for g, _, _ in alts or []), default=0.0)
+        return [f"Spara: bästa bytet ger bara +{nfmt(best)}. Två fria byten nästa vecka är värt mer"]
+    return []
+
+
+def explain_captain(D, plan, cap, vice, k=0):
+    gw = D.gws[k]
+    xp = D.xp[gw]
+    det = D.detail.get(cap, {}) if k == 0 else {}
+    pg = det.get("_avail", 1.0) * (1 - math.exp(-det.get("_xg", 0))) if det else None
+    words, _ = fx_words(D, CLUB[cap], [gw])
+    pts = [f"{nfmt(xp[cap])} xP" + (f", {pct(pg)} chans till mål" if pg is not None else "")
+           + (f" mot {', '.join(words)}" if words else "")]
+    share = cap_share(D, cap)
+    pts.append(f"Kapten hos {pct(share)} {'i ligan' if D.ref else 'globalt'}"
+               + (". Samma val som mängden, låg risk" if share >= 0.5 else ". Du kan klättra om han levererar"))
+    others = sorted((i for i in plan[k]["xi"] if i != cap), key=lambda i: -xp[i])
+    if others:
+        two = others[0]
+        fx = D.fix[CLUB[two]].get(gw) or []
+        h = fx[0][1] if fx else None
+        where = "" if h is None else (", hemmamatch" if h else " och bortamatch")
+        pts.append(f"{pname(D, two)}: {nfmt(xp[cap] - xp[two])} xP lägre{where}")
+    return pts
+
+
+def transfer_timing(D, o, i):
+    """Returnerar (etikett, text, css-klass) för när bytet ska göras."""
+    if o is None:
+        return ("Spara", "Inget byte den här veckan", "t-mut")
+    if price_trend(D, i) > 0 or price_trend(D, o) < 0:
+        who = pname(D, i) if price_trend(D, i) > 0 else pname(D, o)
+        return ("Gör ikväll", f"Gör ikväll – priset {'stiger' if price_trend(D, i) > 0 else 'sjunker'} troligen ({who})", "t-hot")
+    dl = parse_time(D.deadline)
+    hours = (dl - datetime.now(timezone.utc)).total_seconds() / 3600 if dl else 0
+    doubt = [x for x in (o, i) if D.players[x].get("status") == "d"]
+    if doubt and hours > 24:
+        return ("Vänta på besked", f"Vänta på presskonferensen – {pname(D, doubt[0])} är osäker", "t-warn")
+    return ("Före deadline", f"Senast {sv_dag(dl, True) if dl else 'deadline'}", "t-dif")
+
+
+def why_box(points, title="Därför"):
+    if not points:
+        return ""
+    return (f'<details class="why"><summary>{title}</summary><ul class="in">'
+            + "".join(f"<li>{esc(t)}</li>" for t in points) + "</ul></details>")
 
 
 def alt_paths(D, plan):
@@ -2537,9 +2639,14 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     if now["moves"]:
         n = len(now["moves"])
         nowh += f'<div class="big">{n} byte{"n" if n > 1 else ""}</div>'
-        nowh += "".join(transfer_row(D, o, i, D.sell) for o, i in now["moves"])
+        for o, i in now["moves"]:
+            lbl, txt, cls = transfer_timing(D, o, i)
+            nowh += transfer_row(D, o, i, D.sell)
+            nowh += f'<div class="when"><span class="tag {cls}">{esc(lbl)}</span> {esc(txt)}</div>'
+            nowh += why_box(explain_move(D, plan, o, i))
         if now["hits"]:
-            nowh += f'<div class="hit">Kostar −{4 * now["hits"]} poäng</div>'
+            net = now["gain"] - 4 * now["hits"]
+            nowh += f'<div class="hit">−{4 * now["hits"]}, netto {"+" if net >= 0 else "−"}{nfmt(abs(net))} xP</div>'
         if not now["chip"]:
             nowh += f'<div class="s" style="margin-top:6px">Beräknad vinst över {nh} omgångar: <b>{now["gain"]:+.1f} xP</b></div>'
     for t in price_notes(D, plan):
@@ -2547,9 +2654,11 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     if not now["moves"] and not now["chip"]:
         nowh += ('<div class="big">Spara bytet</div><div class="s">Inget byte ger tillräckligt just nu. '
                  'Du får ett extra fritt byte nästa omgång.</div>')
+        nowh += why_box(explain_step(D, now, alts))
     nowh += (f'<div class="capline"><div><span>Kapten</span><b>{esc(pname(D, now["cap"]))}</b><i>{now["cap_pts"]:.1f} xP · '
              f'{esc(fx_inline(D, D.club[now["cap"]], gw0))}</i></div>'
              f'<div><span>Vice</span><b>{esc(pname(D, now["vice"]))}</b><i>{xp0[now["vice"]]:.1f} xP</i></div></div>')
+    nowh += why_box(explain_captain(D, plan, now["cap"], now["vice"]), "Därför den kaptenen")
     safe = max(now["xi"], key=lambda i: xp0[i])
     if safe != now["cap"]:
         nowh += (f'<div class="s" style="margin-top:10px">Säkraste kaptenen är <b>{esc(pname(D, safe))}</b> ({xp0[safe]:.1f} xP). '
