@@ -1913,186 +1913,250 @@ def simulate_league(D, plan=None, runs=SIM_RUNS, seed=16):
 # ======================================================================= rapport
 
 CSS = r"""
-:root{--bg:#0a0c0b;--card:#121614;--card2:#1a1f1c;--line:#262d29;--txt:#eef2ef;--mut:#a3aca6;--acc:#00e676;--grn:#00e676;
---neg:#ff5a6e;--red:#ff5a6e;--yel:#ffd400;--cyan:#38bdf8;--pink:#ff7a1a;--r:18px;
+:root{--bg:#0b0f0c;--surface:#121813;--surface-2:#18201a;--line:#243026;--chalk:#efeee6;--muted:#9aa79d;--turf:#1d6b3c;
+--acc:#3cf28a;--flood:#ffd23f;--neg:#ff5d5d;--r:14px;
+--card:var(--surface);--card2:var(--surface-2);--txt:var(--chalk);--mut:var(--muted);--grn:var(--acc);--red:var(--neg);--yel:var(--flood);
 --t-xl:30px;--t-l:21px;--t-m:15px;--t-s:12.5px;--t-num:22px;
---num:ui-rounded,"SF Pro Rounded",-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+--disp:"Saira Condensed","SF Compact Display","Arial Narrow",system-ui,sans-serif;--tabh:58px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html{scroll-behavior:smooth;scroll-padding-top:72px;-webkit-text-size-adjust:100%}
+html{scroll-behavior:smooth;scroll-padding-top:12px;-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--txt);font:var(--t-m)/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
--webkit-font-smoothing:antialiased;animation:in .32s ease-out both}
-@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-main{max-width:620px;margin:0 auto;padding:0 14px calc(env(safe-area-inset-bottom) + 48px)}
+-webkit-font-smoothing:antialiased;padding-bottom:calc(var(--tabh) + env(safe-area-inset-bottom) + 16px)}
+main{max-width:640px;margin:0 auto;padding:0 14px 24px}
 a{color:inherit}
-b,.num,.kpi b,.xp,.v,.lv b,.big3 b,.ch .r b,.list .r b,.tbl td.r{font-family:var(--num);font-variant-numeric:tabular-nums}
-.top{background:linear-gradient(160deg,#0f2a1c 0%,#0a0c0b 70%);border-bottom:1px solid rgba(0,230,118,.35);
-padding:calc(env(safe-area-inset-top) + 16px) 16px 16px}
-.top-in{max-width:592px;margin:0 auto}
-.top .k{font-size:var(--t-s);letter-spacing:.06em;text-transform:uppercase;color:var(--mut);font-weight:650}
-.top h1{margin:4px 0 0;font-size:var(--t-xl);letter-spacing:-.6px;line-height:1.08;overflow-wrap:anywhere}
+h1,h2,h3,.disp,.kpi b,.xp,.big,.lbl,.tag,.chip,.btn,.tabbar a,.seg label,.big3 b,.arm,.lw b,.lpt b,.cap .v,.capcard i,.tile b,.tile i{font-family:var(--disp)}
+b,.num,.tbl td.r{font-variant-numeric:tabular-nums}
+[data-enter]{animation:enter .36s cubic-bezier(.2,.7,.2,1) both}
+.now[data-enter]{animation-delay:.08s}.big3[data-enter]{animation-delay:.08s}
+@keyframes enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.top{background:linear-gradient(160deg,#0f2a1c 0%,#0b0f0c 70%);border-bottom:1px solid rgba(60,242,138,.4);
+padding:calc(env(safe-area-inset-top) + 14px) 16px 14px}
+.top-in{max-width:612px;margin:0 auto}
+.top .k{font:600 13px/1 var(--disp);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.top h1{margin:6px 0 0;font-size:var(--t-xl);font-weight:800;letter-spacing:.01em;line-height:1;text-transform:uppercase;overflow-wrap:anywhere}
 .toprow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
-.dl{display:inline-flex;gap:7px;align-items:center;background:rgba(255,255,255,.07);border:1px solid var(--line);padding:6px 12px;border-radius:999px;font-size:13px;font-weight:650}
+.dl{display:inline-flex;gap:7px;align-items:center;background:rgba(255,255,255,.05);border:1px solid var(--line);padding:6px 11px;border-radius:8px;font-size:13px;font-weight:600}
 .dl:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
-.dl b{color:var(--acc)}
-.upd{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:999px;background:var(--acc);color:#04150c;font-weight:800;font-size:13px;text-decoration:none}
+.dl b{color:var(--acc)}.dl.soon b{color:var(--flood)}.dl.soon:before{background:var(--flood);box-shadow:0 0 10px var(--flood)}
+.dl.crit b{color:var(--neg)}.dl.crit:before{background:var(--neg);box-shadow:0 0 10px var(--neg)}
+.btn{display:inline-flex;align-items:center;justify-content:center;font:700 15px/1 var(--disp);letter-spacing:.04em;text-transform:uppercase;
+min-height:46px;padding:0 18px;border-radius:10px;border:0;color:#06140c;background:var(--acc);text-decoration:none;cursor:pointer;
+box-shadow:0 3px 0 #1a8a4c;transform:translateY(0);transition:transform .12s,box-shadow .12s,filter .15s}
+.btn:hover{filter:brightness(1.06)}.btn:active{transform:translateY(3px);box-shadow:0 0 0 #1a8a4c}
+.btn.ghost{background:transparent;color:var(--chalk);box-shadow:inset 0 0 0 1.5px var(--line)}
+.btn.ghost:active{transform:scale(.97)}
+.upd{min-height:36px;padding:0 14px;font-size:13px}
 .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
-.kpi{background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:14px;padding:8px 6px;text-align:center}
-.kpi b{display:block;font-size:var(--t-num);letter-spacing:-.3px;white-space:nowrap;line-height:1.15}.kpi span{font-size:var(--t-s);color:var(--mut)}
-nav{position:sticky;top:0;z-index:9;background:rgba(10,12,11,.9);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
-margin:0 -14px;padding:8px 14px;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line)}
-nav::-webkit-scrollbar{display:none}
-nav a{flex:none;display:flex;align-items:center;min-height:44px;text-decoration:none;font-size:14px;font-weight:650;padding:0 15px;
-border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--mut);transition:transform .15s,background .15s,color .15s,border-color .15s}
-nav a.on{background:var(--acc);border-color:var(--acc);color:#04150c}
-h2{font-size:var(--t-l);letter-spacing:-.4px;margin:28px 2px 10px;display:flex;align-items:baseline;justify-content:space-between;gap:10px}
-h2 small{font-size:var(--t-s);color:var(--mut);font-weight:500;letter-spacing:0}
-h3{font-size:var(--t-m);margin:16px 2px 6px}
-section{scroll-margin-top:64px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin:10px 0}
-.mut{color:var(--mut)}.s{font-size:var(--t-s)}.note{color:var(--mut);font-size:var(--t-s);margin:8px 2px 0}
-.now{border-color:rgba(0,230,118,.45);box-shadow:0 0 0 1px rgba(0,230,118,.12),0 18px 40px -24px rgba(0,230,118,.55)}
-#nu h2{margin-top:14px}
-.now .lbl{font-size:var(--t-s);font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--acc)}
-.now .big{font-size:var(--t-l);font-weight:850;letter-spacing:-.4px;margin:2px 0 6px}
-.wl{font-size:var(--t-s);color:#ffd98a;margin-top:6px;padding-left:18px;position:relative}
-.wl:before{content:"!";position:absolute;left:0;top:1px;width:13px;height:13px;border-radius:50%;background:var(--yel);color:#111;font-size:10px;font-weight:900;text-align:center;line-height:13px}
-.tr{display:grid;grid-template-columns:1fr 20px 1fr;align-items:center;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:0 12px;min-height:52px;margin:6px 0}
-.tr .o{color:var(--neg);font-weight:750;min-width:0}.tr .i{color:var(--acc);font-weight:850;text-align:right;min-width:0}
-.tr small{display:block;font-weight:550;color:var(--mut);font-size:12px}.tr .ar{text-align:center;font-weight:900;color:var(--mut)}
+.kpi{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:10px;padding:7px 6px 6px;text-align:center}
+.kpi b{display:inline-block;font-size:26px;font-weight:800;line-height:1.05;white-space:nowrap;border-bottom:2px solid var(--acc);padding-bottom:1px}
+.kpi span{display:block;font-size:var(--t-s);color:var(--muted);margin-top:3px}
+h2{font-size:var(--t-l);font-weight:800;text-transform:uppercase;letter-spacing:.03em;margin:22px 2px 10px;display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+h2 small{font:500 var(--t-s)/1.3 -apple-system,system-ui,sans-serif;color:var(--muted);text-transform:none;letter-spacing:0;text-align:right}
+h3{font-size:17px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;margin:18px 2px 8px}
+h3 small{font:500 var(--t-s) -apple-system,system-ui,sans-serif;color:var(--muted);text-transform:none;letter-spacing:0}
+.tab{scroll-margin-top:0;padding-top:4px}
+.js .tab{display:none}.js .tab.on{display:block;animation:tabin .22s ease-out both}
+.js .tab.on.from-r{--dx:12px}.js .tab.on.from-l{--dx:-12px}
+@keyframes tabin{from{opacity:0;transform:translateX(var(--dx,0))}to{opacity:1;transform:none}}
+.chalk{position:relative;height:22px;margin:18px 0 4px;background:linear-gradient(var(--line),var(--line)) center/100% 1px no-repeat}
+.chalk:after{content:"";position:absolute;left:50%;top:50%;width:30px;height:15px;margin-left:-15px;border:1px solid var(--line);border-top:0;border-radius:0 0 30px 30px;background:var(--bg)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin:10px 0;transition:transform .15s,border-color .15s}
+.mut{color:var(--muted)}.s{font-size:var(--t-s)}.note{color:var(--muted);font-size:var(--t-s);margin:8px 2px 0}
+.now{border-color:rgba(60,242,138,.5);box-shadow:0 0 0 1px rgba(60,242,138,.1),0 18px 40px -26px rgba(60,242,138,.6);margin-top:14px}
+.now .lbl{font-size:15px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--acc)}
+.now .big{font-size:26px;font-weight:800;text-transform:uppercase;letter-spacing:.02em;margin:2px 0 6px;line-height:1.1}
+.wl{font-size:var(--t-s);color:#ffe08a;margin-top:6px;padding-left:18px;position:relative}
+.wl:before{content:"!";position:absolute;left:0;top:1px;width:13px;height:13px;border-radius:3px;background:var(--flood);color:#111;font-size:10px;font-weight:900;text-align:center;line-height:13px}
+.tr{display:grid;grid-template-columns:1fr 26px 1fr;align-items:center;gap:6px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:0 12px;min-height:56px;margin:6px 0}
+.tr .o{color:var(--neg);font-weight:750;min-width:0;display:flex;gap:8px;align-items:center}.tr .i{color:var(--acc);font-weight:850;text-align:right;min-width:0;display:flex;gap:8px;align-items:center;justify-content:flex-end}
+.tr small{display:block;font-weight:550;color:var(--muted);font-size:12px}.tr .ar{text-align:center;font-weight:900;color:var(--acc);font-size:18px;animation:nudge 3s ease-in-out .8s 3}
+@keyframes nudge{0%,70%,100%{transform:none;opacity:.6}80%{transform:translateX(5px);opacity:1}}
 .tr.done{opacity:.7}
-.hit{display:inline-block;background:rgba(255,90,110,.14);color:var(--neg);font-weight:800;font-size:13px;border-radius:999px;padding:4px 10px;margin-top:2px}
-.capline{display:flex;gap:8px;margin-top:10px}
-.capline div{flex:1;background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:8px 12px;min-width:0}
-.capline span{display:block;font-size:11.5px;color:var(--acc);font-weight:800;letter-spacing:.05em;text-transform:uppercase}
-.capline b{font-size:16px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.capline i{font-style:normal;font-size:12px;color:var(--mut)}
-.pitch{position:relative;border-radius:var(--r);padding:14px 4px 10px;margin-top:10px;overflow:hidden;border:1px solid var(--line);
-background:repeating-linear-gradient(180deg,#123d25 0 44px,#10361f 44px 88px)}
-.pitch:before{content:"";position:absolute;left:14%;right:14%;top:-1px;height:54px;border:2px solid rgba(255,255,255,.18);border-top:0;border-radius:0 0 8px 8px}
-.pitch:after{content:"";position:absolute;left:50%;bottom:-46px;width:110px;height:92px;margin-left:-55px;border:2px solid rgba(255,255,255,.14);border-radius:50%}
+.mini{width:26px;height:26px;flex:none;background-size:contain;background-repeat:no-repeat;background-position:center}
+.hit{display:inline-block;background:rgba(255,93,93,.14);color:var(--neg);font:800 15px/1 var(--disp);text-transform:uppercase;letter-spacing:.04em;border-radius:6px;padding:6px 10px;margin-top:4px}
+.when{font-size:var(--t-s);color:var(--muted);margin:2px 2px 2px}
+.why{background:transparent;border:0;margin:0}.why summary{min-height:44px;padding:4px 2px;font:700 14px var(--disp);letter-spacing:.06em;text-transform:uppercase;color:var(--acc)}
+.why summary:after{font-size:18px}
+.why ul{margin:0;padding:0 2px 8px 18px;font-size:13.5px}.why li{margin:3px 0}
+.capcard .arms{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.capcard .arms>div{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0;position:relative}
+.capcard .arms b{display:block;font-size:17px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.capcard .arms i{font-style:normal;font-size:28px;font-weight:800;color:var(--acc);position:absolute;right:12px;top:6px}
+.capcard .arms small{display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.arm{display:inline-block;background:var(--flood);color:#111;font-weight:800;font-size:13px;line-height:20px;height:20px;padding:0 12px 0 7px;
+clip-path:polygon(0 0,100% 0,82% 100%,0 100%);animation:blink .5s ease-in-out .5s 2 alternate}
+.arm.v{background:#f4f3ec;animation:none}
+@keyframes blink{to{filter:brightness(1.5);transform:scale(1.08)}}
+.next3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px}
+.next3 div{background:var(--surface-2);border-radius:8px;padding:6px 8px;min-width:0}.next3 b{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.next3 span{font-size:11.5px;color:var(--muted)}
+.pitch{position:relative;border-radius:var(--r);padding:16px 4px 10px;margin-top:10px;overflow:hidden;border:1px solid #2c5a3c;
+background:repeating-linear-gradient(180deg,#165530 0 44px,#144d2b 44px 88px)}
+.pitch:before{content:"";position:absolute;left:18%;right:18%;top:-1px;height:62px;border:2px solid rgba(239,238,230,.28);border-top:0}
+.pitch:after{content:"";position:absolute;left:50%;bottom:-46px;width:110px;height:92px;margin-left:-55px;border:2px solid rgba(239,238,230,.22);border-radius:50%}
 .row{position:relative;z-index:1;display:flex;justify-content:center;gap:5px;margin:8px 0}
 .p{width:19%;max-width:86px;text-align:center;min-width:0}
 .shirt{width:34px;height:30px;margin:0 auto 4px;border-radius:7px 7px 5px 5px;background:var(--c,#ddd);position:relative;box-shadow:inset 0 -6px rgba(0,0,0,.14)}
 .shirt:before,.shirt:after{content:"";position:absolute;top:2px;width:10px;height:14px;background:var(--c,#ddd);border-radius:3px}
 .shirt:before{left:-7px;transform:rotate(18deg)}.shirt:after{right:-7px;transform:rotate(-18deg)}
-.shirt.gk{--c:#1d1f2b;outline:2px solid var(--yel);outline-offset:-2px}
+.shirt.gk{--c:#1d1f2b;outline:2px solid var(--flood);outline-offset:-2px}
 .shirt.img{width:40px;height:40px;background-color:transparent;background-size:contain;background-repeat:no-repeat;background-position:center;box-shadow:none;outline:0;border-radius:0}
 .shirt.img:before,.shirt.img:after{display:none}
-.p .n{background:#f4f6f5;color:#0a0c0b;font-size:11.5px;font-weight:750;border-radius:6px 6px 0 0;padding:2px 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.p .x{background:#0a0c0b;color:#eef2ef;font-size:11px;border-radius:0 0 6px 6px;padding:1px 3px;white-space:nowrap;overflow:hidden;font-family:var(--num);font-variant-numeric:tabular-nums}
+.p .n{background:#f4f3ec;color:#0b0f0c;font-size:11.5px;font-weight:750;border-radius:4px 4px 0 0;padding:2px 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.p .x{background:#0b0f0c;color:var(--chalk);font-size:11px;border-radius:0 0 4px 4px;padding:1px 3px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
 .p.flag .n{background:#ffe08a}
-.cb{position:absolute;top:-6px;right:-8px;z-index:2;background:var(--yel);color:#111;font-size:11px;font-weight:900;width:18px;height:18px;line-height:18px;border-radius:50%;display:block}
-.cb.v{background:#fff}
-.benchrow{position:relative;z-index:1;display:flex;justify-content:center;gap:5px;margin:12px 6px 2px;padding:10px 0 4px;background:rgba(0,0,0,.28);border-radius:14px}
+.cb{position:absolute;top:-6px;right:-14px;z-index:2;font-size:11px;line-height:17px;height:17px;padding:0 9px 0 5px}
+.benchrow{position:relative;z-index:1;display:flex;justify-content:center;gap:5px;margin:12px 6px 2px;padding:10px 0 4px;background:rgba(0,0,0,.28);border-radius:10px}
 .tl{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:0 -14px 8px;padding:2px 14px}
 .tl::-webkit-scrollbar{display:none}
-.tile{flex:1 0 64px;min-height:64px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px;text-decoration:none;
-background:var(--card);border:1px solid var(--line);border-radius:14px;padding:6px 4px;transition:transform .15s,border-color .15s}
-.tile b{font-size:13px}.tile span{font-size:11.5px;color:var(--mut);white-space:nowrap}.tile i{font-style:normal;font-size:11.5px;font-weight:750;color:var(--acc);font-family:var(--num)}
-.tile.wc{border-color:#ff7a1a}.tile.fh{border-color:#38bdf8}.tile.bb{border-color:#00e676}.tile.tc{border-color:#ffd400}
+.tile{flex:1 0 64px;min-height:66px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:2px;text-decoration:none;
+background:var(--surface);border:1px solid var(--line);border-top:3px solid var(--line);border-radius:10px;padding:6px 4px;transition:transform .15s,border-color .15s}
+.tile b{font-size:15px;font-weight:800}.tile span{font-size:11.5px;color:var(--muted);white-space:nowrap}.tile i{font-style:normal;font-size:14px;font-weight:800;color:var(--acc)}
+.tile.wc{border-top-color:#ff8a3d}.tile.fh{border-top-color:#4cc3ff}.tile.bb{border-top-color:var(--acc)}.tile.tc{border-top-color:var(--flood)}
 .gws{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;scroll-padding-left:14px;margin:0 -14px;padding:4px 14px 10px;scrollbar-width:none}
 .gws::-webkit-scrollbar{display:none}
-.gw{flex:0 0 86%;scroll-snap-align:start;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px;min-width:0;scroll-margin-top:72px}
+.gw{flex:0 0 86%;scroll-snap-align:start;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px;min-width:0;scroll-margin-top:12px}
 .gw:target{border-color:var(--acc)}
 .gw .h{display:flex;justify-content:space-between;align-items:flex-start}
-.gw .h b{font-size:var(--t-l);letter-spacing:-.3px}.gw .xp{font-size:var(--t-num);font-weight:850;color:var(--acc);text-align:right;line-height:1}
-.gw .xp small{display:block;font-size:11.5px;color:var(--mut);font-weight:500;margin-top:3px}
+.gw .h b{font:800 24px var(--disp)}.gw .xp{font-size:30px;font-weight:800;color:var(--acc);text-align:right;line-height:1}
+.gw .xp small{display:block;font:500 11.5px -apple-system,system-ui,sans-serif;color:var(--muted);margin-top:3px}
 .gw ul{list-style:none;padding:0;margin:10px 0 0}.gw li{padding:8px 0;border-top:1px solid var(--line);font-size:14px}
 .gw li .o{color:var(--neg);font-weight:650}.gw li .i{font-weight:800}
-.gw details{background:var(--card2);margin:10px 0 0}.gw .pitch{margin-top:0}
-.chip{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:800;letter-spacing:.02em;white-space:nowrap}
-.chip.wc{background:#ff7a1a;color:#1f0d00}.chip.fh{background:#38bdf8;color:#031522}.chip.bb{background:#00e676;color:#04150c}.chip.tc{background:#ffd400;color:#111}
+.gw details{background:var(--surface-2);margin:10px 0 0}.gw .pitch{margin-top:0}
+.chip{display:inline-block;padding:3px 9px;border-radius:4px;font-size:13px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap}
+.chip.wc{background:#ff8a3d;color:#1f0d00}.chip.fh{background:#4cc3ff;color:#031522}.chip.bb{background:var(--acc);color:#04150c}.chip.tc{background:var(--flood);color:#111}
 .ch{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:52px;padding:10px 0;border-top:1px solid var(--line)}.ch:first-child{border-top:0;padding-top:2px}
-.ch .r{text-align:right;flex:none}.ch .r b{font-size:18px}
-.bar{height:6px;border-radius:6px;background:var(--line);margin-top:8px;overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
-.warn{background:#241c06;border:1px solid #5c4610;color:#ffd98a;border-radius:14px;padding:10px 12px;margin:10px 0;font-size:14px}
-.warn b{color:#fff0c4}
+.ch .r{text-align:right;flex:none}.ch .r b{font:800 20px var(--disp)}
+.bar{height:6px;border-radius:2px;background:var(--line);margin-top:8px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc);width:var(--w,0)}
+.js .bar i{width:0;transition:width .7s cubic-bezier(.2,.7,.2,1)}.js .seen .bar i{width:var(--w,0)}
+.warn{background:#241c06;border:1px solid #5c4610;color:#ffe08a;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:14px}
 .fxt{display:grid;grid-template-columns:minmax(84px,1.35fr) repeat(var(--n),minmax(0,1fr));gap:4px;align-items:center;font-size:12px}
-.fxt .hd{color:var(--mut);font-weight:650;text-align:center;padding-bottom:4px;font-size:11.5px}
+.fxt .hd{color:var(--muted);font-weight:650;text-align:center;padding-bottom:4px;font-size:11.5px}
 .fxt .nm{font-weight:750;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.fxt .nm small{display:block;color:var(--mut);font-weight:500;font-size:11.5px}
-.fxt .sum{text-align:right;font-weight:800;font-size:12.5px;font-family:var(--num)}
+.fxt .nm small{display:block;color:var(--muted);font-weight:500;font-size:11.5px}
+.fxt .sum{text-align:right;font-weight:800;font-size:12.5px}
 .cell{display:flex;flex-direction:column;gap:2px;min-width:0}
-.f{text-align:center;border-radius:8px;padding:4px 1px;font-weight:800;font-size:11px;line-height:1.2;white-space:nowrap;overflow:hidden}
+.f{text-align:center;border-radius:4px;padding:4px 1px;font-weight:800;font-size:11px;line-height:1.2;white-space:nowrap;overflow:hidden}
 .f small{display:block;font-weight:700;font-size:11px}
-.f.busy{box-shadow:inset 0 4px 0 var(--yel)}
-.d1{background:#00e676;color:#04150c}.d2{background:#86efb6;color:#04150c}.d3{background:#e4e7e5;color:#1a1d1b}.d4{background:#ff5a6e;color:#1c0006}.d5{background:#8e1230;color:#fff}.d0{background:#1d2320;color:#a3aca6}
+.f.busy{box-shadow:inset 0 4px 0 var(--flood)}
+.d1{background:var(--acc);color:#04150c}.d2{background:#94efb8;color:#04150c}.d3{background:#e4e3da;color:#1a1d1b}.d4{background:#ff6b6b;color:#1c0006}.d5{background:#8e1230;color:#fff}.d0{background:#1b221d;color:var(--muted)}
 .cap{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:12px 0;border-top:1px solid var(--line)}.cap:first-child{border-top:0;padding-top:2px}
-.cap .nm{font-weight:800;font-size:var(--t-m)}.cap .nm em{font-style:normal;background:var(--yel);color:#111;border-radius:6px;font-size:11px;padding:1px 6px;margin-left:6px;vertical-align:2px}
-.cap .v{font-size:var(--t-num);font-weight:850;color:var(--acc);text-align:right;line-height:1}
+.cap .nm{font-weight:800;font-size:var(--t-m)}.cap .nm em{font-style:normal;background:var(--flood);color:#111;border-radius:3px;font-size:11px;padding:1px 6px;margin-left:6px;vertical-align:2px}
+.cap .v{font-size:var(--t-num);font-weight:800;color:var(--acc);text-align:right;line-height:1}
 .cap .meta{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
-.pill{background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:3px 9px;font-size:12px;color:var(--mut);white-space:nowrap}
+.pill{background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:3px 8px;font-size:12px;color:var(--muted);white-space:nowrap}
 .pill b{color:var(--txt)}
 .list .it{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:52px;padding:8px 0;border-top:1px solid var(--line)}
 .list .it:first-child{border-top:0;padding-top:2px}.list .it>div:first-child{min-width:0}
 .list .r{text-align:right;flex:none}.list .r b{font-size:16px}
-.tag{display:inline-block;padding:1px 6px;border-radius:6px;font-size:11px;font-weight:800;margin-left:5px;vertical-align:1px;letter-spacing:.02em}
+.tag{display:inline-block;padding:1px 6px;border-radius:4px;font-size:12px;font-weight:700;margin-left:5px;vertical-align:1px;letter-spacing:.05em;text-transform:uppercase;line-height:1.35}
+.when .tag,.it .s .tag{margin-left:0}
 .up{color:var(--acc);font-weight:800}.down{color:var(--neg);font-weight:800}
-.t-dif{background:#38bdf8;color:#031522}.t-hot{background:#ff7a1a;color:#1f0d00}.t-warn{background:#5c4610;color:#ffe3a3}
+.t-dif{background:#4cc3ff;color:#031522}.t-hot{background:#ff8a3d;color:#1f0d00}.t-warn{background:#5c4610;color:#ffe3a3}.t-mut{background:var(--line);color:var(--chalk)}
 .pos{color:var(--acc)}.neg{color:var(--neg)}
 .bd{display:inline-block;width:16px;height:16px;background-size:contain;background-repeat:no-repeat;background-position:center;vertical-align:-3px;margin-right:4px}
 .tblw{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .tbl{width:100%;border-collapse:collapse;font-size:13px}
-.tbl th{color:var(--mut);font-weight:650;text-align:left;font-size:11.5px;padding:6px 6px;white-space:nowrap}
+.tbl th{color:var(--muted);font-weight:650;text-align:left;font-size:11.5px;padding:6px 6px;white-space:nowrap}
 .tbl td{padding:9px 6px;border-top:1px solid var(--line);white-space:nowrap;vertical-align:middle}
 .tbl td.r,.tbl th.r{text-align:right}.tbl td .s{display:block}
-.tbl tr.me td{background:rgba(0,230,118,.08)}.tbl tr.me td:first-child{box-shadow:inset 3px 0 var(--acc)}
-.tbl.stick th:first-child,.tbl.stick td:first-child{position:sticky;left:0;background:var(--card);z-index:1}
+.tbl tr.me td{background:rgba(60,242,138,.08)}.tbl tr.me td:first-child{box-shadow:inset 3px 0 var(--acc)}
+.tbl.stick th:first-child,.tbl.stick td:first-child{position:sticky;left:0;background:var(--surface);z-index:1}
 .tbl .x{display:none}
 .cols{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
-.colbtn{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;margin:0 0 6px;border-radius:999px;border:1px solid var(--line);background:var(--card2);font-size:13px;font-weight:700;cursor:pointer}
+.colbtn{min-height:44px;margin:0 0 6px;font-size:13px}
 .colbtn .b{display:none}.cols:checked+.colbtn .a{display:none}.cols:checked+.colbtn .b{display:inline}
 .cols:checked+.colbtn+.tblw .x{display:table-cell}
 .cols:focus-visible+.colbtn{outline:2px solid var(--acc);outline-offset:2px}
 .pc{display:block;margin-top:1px}
-.when{font-size:var(--t-s);color:var(--mut);margin:2px 2px 4px}
-.why{background:transparent;border:0;margin:0 0 4px}.why summary{min-height:44px;padding:6px 2px;font-size:13px;color:var(--acc)}
-.why ul{margin:0;padding:0 2px 8px 18px;font-size:13.5px}.why li{margin:3px 0}
 .wrapcell{white-space:normal !important;min-width:180px}
-details{background:var(--card);border:1px solid var(--line);border-radius:var(--r);margin:8px 0}
-summary{list-style:none;min-height:52px;padding:12px 16px;font-weight:750;display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer}
+details{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);margin:8px 0}
+summary{list-style:none;min-height:52px;padding:12px 16px;font-weight:750;display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;transition:transform .12s,background .15s}
 summary::-webkit-details-marker{display:none}
-summary:after{content:"+";color:var(--mut);font-weight:400;font-size:22px;line-height:1;flex:none}details[open]>summary:after{content:"–"}
-summary small{color:var(--mut);font-weight:500;font-size:var(--t-s);margin-left:auto}
+summary:after{content:"+";color:var(--muted);font-weight:400;font-size:22px;line-height:1;flex:none}details[open]>summary:after{content:"–"}
+summary small{color:var(--muted);font-weight:500;font-size:var(--t-s);margin-left:auto}
 details .in{padding:0 16px 14px}
-.foot{color:var(--mut);font-size:12px;margin-top:32px;line-height:1.55}
-.lg{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:center;min-height:52px;padding:8px;border-top:1px solid var(--line);border-radius:12px}
-.lg:first-child{border-top:0}.lg.me{background:rgba(0,230,118,.08);border-top-color:transparent}.lp{color:var(--mut);font-weight:750;text-align:center;font-size:13px}
-.ln{min-width:0}.ln b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ln small,.lv small{display:block;color:var(--mut);font-size:11.5px}
-.lv{text-align:right}.lv b{font-size:20px;color:var(--acc)}
+details[open]>.in,details[open]>.lt-more{animation:open .24s ease-out}
+@keyframes open{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.foot{color:var(--muted);font-size:12px;margin-top:32px;line-height:1.55}
+.foot a{color:var(--chalk)}
+.ltable{padding:6px 8px}
+.lt-h{display:grid;grid-template-columns:30px 1fr 52px 74px;gap:8px;font-size:11.5px;color:var(--muted);padding:6px 8px 4px}
+.lt-h span:nth-child(3),.lt-h span:nth-child(4){text-align:right}
+.lt{border:0;border-top:1px solid var(--line);border-radius:0;margin:0;background:transparent}
+.lt>summary{display:grid;grid-template-columns:30px 1fr 52px 74px;gap:8px;align-items:center;padding:8px;min-height:56px}
+.lt>summary:after{display:none}
+.lt.me{background:rgba(60,242,138,.08);border-radius:8px;border-top-color:transparent}
+.lt-gap{text-align:center;color:var(--muted);padding:4px}
+.lp{color:var(--muted);font:800 17px var(--disp);text-align:center}
+.ln{min-width:0}.ln b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ln small{display:block;color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lpt{text-align:right}.lpt b{display:block;font-size:18px;font-weight:800}.lpt small{color:var(--muted);font-size:11.5px}
+.lw{text-align:right}.lw b{font-size:18px;font-weight:800;color:var(--acc)}.lw .bar{margin-top:3px}
+.lt-more{display:flex;flex-wrap:wrap;gap:6px 14px;padding:0 8px 10px 46px;font-size:13px;color:var(--muted)}.lt-more b{color:var(--chalk)}
 .df{display:grid;grid-template-columns:86px 1fr auto;gap:8px;align-items:center;min-height:44px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
-.df:first-of-type{border-top:0}.df span{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.04em}
+.df:first-of-type{border-top:0}.df span{font:700 12px var(--disp);text-transform:uppercase;letter-spacing:.05em}
 .df em{font-style:normal;font-weight:800}
-.big3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}.big3 div{background:var(--card2);border-radius:14px;padding:10px 6px}
-.big3 b{display:block;font-size:var(--t-num);letter-spacing:-.4px}.big3 span{font-size:var(--t-s);color:var(--mut)}
-a.tile:active,nav a:active,.upd:active,summary:active,.colbtn:active{transform:scale(.97)}
-@media (hover:hover){nav a:hover{color:var(--txt);border-color:#3a443e}a.tile:hover,.upd:hover{transform:translateY(-2px);border-color:var(--acc)}
-summary:hover{background:rgba(255,255,255,.03)}.card.list .it:hover{background:rgba(255,255,255,.02)}}
-@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}body{animation:none}*{transition:none !important}}
-@media (max-width:360px){.top h1{font-size:26px}.kpi b{font-size:19px}.gw{flex-basis:92%}.p .n{font-size:11px}}
-@media (min-width:900px){main{max-width:720px}.top-in{max-width:692px}}
+.big3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}.big3 div{background:var(--surface-2);border-radius:10px;padding:10px 6px}
+.big3 b{display:inline-block;font-size:28px;font-weight:800;line-height:1.05;border-bottom:2px solid var(--acc)}.big3 span{display:block;font-size:var(--t-s);color:var(--muted);margin-top:4px}
+.segin{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.seg{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:8px 0;background:var(--bg)}
+.seg label{display:flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--surface);
+font-size:16px;font-weight:700;letter-spacing:.06em;cursor:pointer;transition:transform .12s,background .15s,color .15s}
+#pos1:checked~.seg label[for=pos1],#pos2:checked~.seg label[for=pos2],#pos3:checked~.seg label[for=pos3],#pos4:checked~.seg label[for=pos4]{background:var(--acc);color:#06140c;border-color:var(--acc)}
+.segin:focus-visible~.seg{outline:2px solid var(--acc);outline-offset:2px}
+.pp{display:none}
+#pos1:checked~.posw .pp1,#pos2:checked~.posw .pp2,#pos3:checked~.posw .pp3,#pos4:checked~.posw .pp4{display:block}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(3,1fr);
+padding:0 max(8px,env(safe-area-inset-left)) env(safe-area-inset-bottom);background:rgba(11,15,12,.94);
+-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-top:1px solid var(--line)}
+.tabbar a{display:flex;align-items:center;justify-content:center;height:var(--tabh);text-decoration:none;font-size:17px;font-weight:700;
+letter-spacing:.06em;text-transform:uppercase;color:var(--muted);transition:color .15s,transform .12s}
+.tabbar a.on{color:var(--chalk)}
+.tabline{position:absolute;top:-1px;left:0;height:3px;width:calc(100% / 3);background:var(--acc);transform:translateX(calc(var(--ti,0) * 100%));transition:transform .25s cubic-bezier(.2,.7,.2,1);display:none}
+.js .tabline{display:block}
+a.tile:active,.tabbar a:active,summary:active,.seg label:active,.list .it:active,.card:active{transform:scale(.97)}
+@media (hover:hover){a.tile:hover,.card:hover{transform:translateY(-2px);border-color:#35503c}summary:hover{background:rgba(255,255,255,.03)}.tabbar a:hover{color:var(--chalk)}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before,*:after{animation:none !important;transition:none !important}.js .bar i{width:var(--w,0)}}
+@media (max-width:360px){.top h1{font-size:26px}.kpi b{font-size:22px}.gw{flex-basis:92%}.p .n{font-size:11px}.lt>summary,.lt-h{grid-template-columns:26px 1fr 46px 64px}}
+@media (min-width:900px){main{max-width:720px}.top-in{max-width:692px}.tabbar{left:50%;right:auto;width:720px;transform:translateX(-50%);border:1px solid var(--line);border-bottom:0;border-radius:14px 14px 0 0}}
 """
 
 JS = r"""
 (function(){
-var links=[].slice.call(document.querySelectorAll('nav a'));
-var map={};links.forEach(function(a){map[a.getAttribute('href').slice(1)]=a;});
-if('IntersectionObserver' in window){
- var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){
-  links.forEach(function(a){a.classList.remove('on');});var a=map[e.target.id];
-  if(a){a.classList.add('on');var n=a.parentNode;n.scrollTo({left:a.offsetLeft-n.clientWidth/2+a.clientWidth/2,behavior:'smooth'});}}});},
-  {rootMargin:'-40% 0px -55% 0px'});
- Object.keys(map).forEach(function(id){var s=document.getElementById(id);if(s)io.observe(s);});
+var d=document,root=d.documentElement;root.classList.add('js');
+var tabs=['lag','liga','stats'],cur=null;
+var links=[].slice.call(d.querySelectorAll('.tabbar a')),line=d.querySelector('.tabline');
+function countUp(el){var to=parseFloat(el.getAttribute('data-count'));if(isNaN(to))return;var suf=el.getAttribute('data-suffix')||'';
+ var dec=(el.getAttribute('data-count').split('.')[1]||'').length,t0=null;
+ if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+ function step(t){if(!t0)t0=t;var p=Math.min(1,(t-t0)/600),e=1-Math.pow(1-p,3);el.textContent=(to*e).toFixed(dec)+suf;if(p<1)requestAnimationFrame(step);}
+ requestAnimationFrame(step);}
+function show(id,anchor){
+ if(tabs.indexOf(id)<0)id='lag';
+ var old=cur;cur=id;
+ tabs.forEach(function(t,k){var s=d.getElementById(t);if(!s)return;s.classList.remove('from-l','from-r');
+  if(t===id){s.classList.add('on');if(old){s.classList.add(tabs.indexOf(old)<k?'from-r':'from-l');}
+   if(!s.classList.contains('seen')){[].forEach.call(s.querySelectorAll('[data-count]'),countUp);setTimeout(function(){s.classList.add('seen');},30);}}
+  else s.classList.remove('on');});
+ links.forEach(function(a,k){var on=a.getAttribute('data-t')===id;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');if(on&&line)line.style.setProperty('--ti',k);});
+ if(anchor){var el=d.getElementById(anchor);if(el){setTimeout(function(){el.scrollIntoView({block:'start'});},10);}}
+ else setTimeout(function(){window.scrollTo(0,0);},0);
 }
+function route(){var h=(location.hash||'#lag').slice(1),el=d.getElementById(h);
+ if(tabs.indexOf(h)>=0)show(h);else if(el){var t=el.closest('.tab');show(t?t.id:'lag',h);}else show('lag');}
+window.addEventListener('hashchange',route);route();
 function rel(ms){var m=Math.round(ms/60000);if(m<1)return'nyss';if(m<60)return'för '+m+' min sedan';
  var h=Math.round(m/60);if(h<48)return'för '+h+' h sedan';return'för '+Math.round(h/24)+' dagar sedan';}
 function tick(){
- var t=document.querySelector('[data-ts]');if(t)t.textContent='uppdaterad '+rel(Date.now()-Date.parse(t.getAttribute('data-ts')));
- var d=document.querySelector('[data-dl]'),c=document.querySelector('[data-cd]');
- if(d&&c){var s=(Date.parse(d.getAttribute('data-dl'))-Date.now())/1000;
+ var t=d.querySelector('[data-ts]');if(t)t.textContent='uppdaterad '+rel(Date.now()-Date.parse(t.getAttribute('data-ts')));
+ var dl=d.querySelector('[data-dl]'),c=d.querySelector('[data-cd]');
+ if(dl&&c){var s=(Date.parse(dl.getAttribute('data-dl'))-Date.now())/1000;
+  dl.classList.toggle('soon',s>0&&s<86400);dl.classList.toggle('crit',s>0&&s<7200);
   if(s<=0)c.textContent='passerad';else{var dd=Math.floor(s/86400),hh=Math.floor(s%86400/3600),mm=Math.floor(s%3600/60);
   c.textContent='om '+(dd?dd+' d '+hh+' h':hh+' h '+mm+' min');}}
 }
-tick();setInterval(tick,30000);
+tick();setInterval(tick,60000);
 })();
 """
 
@@ -2246,7 +2310,7 @@ def badge(D, team):
 
 def shirt_player(D, i, xp, cap=None, vice=None, label=None):
     c = TEAM_COLORS.get(tshort(D, i), "#cfd3dc")
-    badge_ = '<span class="cb">C</span>' if i == cap else ('<span class="cb v">V</span>' if i == vice else "")
+    badge_ = '<span class="cb arm">C</span>' if i == cap else ('<span class="cb arm v">V</span>' if i == vice else "")
     kind = "gk" if POS[i] == 1 else "shirt"
     if has_img(D, CLUB[i], kind):
         gk = f' img {"g" if kind == "gk" else "s"}-{CLUB[i]}" role="img" aria-label="Tröja {esc(tshort(D, i))}'
@@ -2279,7 +2343,7 @@ def pitch(D, xi, bench, cap, vice, xp):
 def transfer_row(D, o, i, sell, done=False, gain=None):
     g = f" · {gain:+.1f} xP" if gain is not None else ""
     return (f'<div class="tr{" done" if done else ""}"><div class="o">{esc(pname(D, o))}<small>{money(sell.get(o, D.cost[o]))}m · {esc(tshort(D, o))}</small></div>'
-            f'<div class="ar">→</div><div class="i">{esc(pname(D, i))}<small>{badge(D, CLUB[i])}{money(D.cost[i])}m · {esc(tshort(D, i))}{g}</small></div></div>')
+            f'<div class="ar" aria-hidden="true">→</div><div class="i">{esc(pname(D, i))}<small>{badge(D, CLUB[i])}{money(D.cost[i])}m · {esc(tshort(D, i))}{g}</small></div></div>')
 
 
 # ----------------------------------------------------------------------- därför och när
@@ -2401,66 +2465,49 @@ def alt_paths(D, plan):
             'visa fler poäng men vara sämre när senare omgångar väger mindre.</div></div></details>')
 
 
-def sim_html(D, S):
+def sim_parts(D, S):
+    """Delar av ligasimuleringen för Ligan-fliken: sammanfattning, troliga kaptener, skillnader och not."""
+    parts = {"summary": "", "caps": "", "diffs": "", "note": ""}
     if not S:
-        return ""
+        return parts
     me, rv = S["me"], S["rival"]
     period = f"GW{S['gw_from']}–{S['gw_to']}"
-    out = ""
     if S.get("kaptener"):
         mx = max([v for _, v in S["kaptener"]] + [0.01])
         rows = ""
         for i, v in S["kaptener"]:
             nu = S["liga_nu"].get(i, 0)
             rows += (f'<div class="it"><div style="flex:1;min-width:0"><b>{esc(pname(D, i))}</b>'
-                     f'<span class="s mut" style="display:block">Kaptenad nu: {nu} av {S["n_rivals"]}</span>'
-                     f'<div class="bar"><i style="width:{100 * v / mx:.0f}%"></i></div></div>'
-                     f'<div class="r"><b>{100 * v:.0f}%</b></div></div>')
+                     f'<span class="s mut pc">Kaptenad nu: {nu} av {S["n_rivals"]}</span>'
+                     f'<div class="bar"><i style="--w:{100 * v / mx:.0f}%"></i></div></div>'
+                     f'<div class="r"><b class="num" data-count="{100 * v:.0f}" data-suffix="%">{100 * v:.0f}%</b></div></div>')
         vw = ", ".join(S["varlden"]) or "–"
         g = S["varlden_gws"]
         rng = f"GW{g[0]}–{g[-1]}" if len(g) > 1 else (f"GW{g[0]}" if g else "")
-        out += (f'<h3>Troliga kaptener i ligan – GW{D.gws[0]}</h3><div class="card list">{rows}</div>'
-                f'<div class="note">Mest kaptenad i världen {rng}: {esc(vw)}. Sannolikheten bygger på xP, popularitet, '
-                f'världens mallkapten och varje rivals egna kaptensval de senaste {CAP_HIST_GWS} omgångarna.</div>')
+        parts["caps"] = (f'<h2>Troliga kaptener <small>GW{D.gws[0]}</small></h2><div class="card list">{rows}</div>'
+                         f'<div class="note">Mest kaptenad i världen {rng}: {esc(vw)}. Sannolikheten bygger på xP, popularitet, '
+                         f'världens mallkapten och varje rivals egna kaptensval de senaste {CAP_HIST_GWS} omgångarna.</div>')
     if S["full"]:
-        teams = sorted(S["teams"], key=lambda t: (-t["vinst"], t["snittplats"]))
-        mx = max([t["vinst"] for t in teams] + [1])
-        rows = ""
-        for n, t in enumerate(teams[:12], 1):
-            rows += (f'<div class="lg{" me" if t["du"] else ""}"><div class="lp">{t["rank"]}</div><div class="ln"><b>{esc(t["lag"])}</b>'
-                     f'<small>{t["poang"]} p · snittplats {t["snittplats"]:.1f}</small>'
-                     f'<div class="bar"><i style="width:{100 * t["vinst"] / mx:.0f}%"></i></div></div>'
-                     f'<div class="lv"><b>{t["vinst"]:.0f}%</b><small>topp 3: {t["topp3"]:.0f}%</small></div></div>')
-        if me not in teams[:12]:
-            rows += (f'<div class="lg me"><div class="lp">{me["rank"]}</div><div class="ln"><b>{esc(me["lag"])}</b>'
-                     f'<small>{me["poang"]} p · snittplats {me["snittplats"]:.1f}</small></div>'
-                     f'<div class="lv"><b>{me["vinst"]:.1f}%</b><small>topp 3: {me["topp3"]:.0f}%</small></div></div>')
-        out += f'<h3>Vinstchans {period}</h3><div class="card">{rows}</div>'
-        stats = [(f'{me["vinst"]:.1f}%', "Vinstchans"), (f'{me["topp3"]:.0f}%', "Topp 3"), (f'{S["med"]}', "Trolig slutplats")]
+        stats = [(f'{me["vinst"]:.1f}', "%", "Vinstchans"), (f'{me["topp3"]:.0f}', "%", "Topp 3"), (f'{S["med"]}', "", "Trolig slutplats")]
         note = f'I 8 av 10 simuleringar slutar du mellan plats {S["lo"]} och {S["hi"]}.'
     else:
         o = S["n"] - 1
-        stats = [(str(S["rank_now"]), "Plats nu"), (f'{S["beat"]:.0f}/{o}', "Lag runt dig du slår"), (f'{S["edge"]:+.0f}', "xP mot snittet")]
+        stats = [(str(S["rank_now"]), "", "Plats nu"), (f'{S["beat"]:.0f}', f"/{o}", "Lag runt dig du slår"), (f'{S["edge"]:+.0f}', "", "xP mot snittet")]
         note = (f'Jämfört med de {o} lagen på din sida i tabellen (plats {S["offset"] + 1}–{S["offset"] + S["n"]}). '
                 'xP mot snittet = hur många fler poäng din trupp väntas ta än deras, resten av säsongen.')
-    out += ('<div class="card"><div class="big3">' + "".join(f"<div><b>{v}</b><span>{l}</span></div>" for v, l in stats) + "</div>"
-            f'<div class="note">{note}</div></div>')
-    near = sorted([t for t in S["teams"] if not t["du"]], key=lambda t: abs(t["rank"] - me["rank"]))[:6]
-    near.sort(key=lambda t: t["rank"])
-    items = "".join(f'<div class="it"><div><b>{esc(t["lag"])}</b><span class="s mut" style="display:block">plats {t["rank"]} · '
-                    f'{t["poang"] - me["poang"]:+d} p mot dig</span></div><div class="r"><b>{t["fore"]:.0f}%</b>'
-                    f'<div class="s mut">du slutar före</div></div></div>' for t in near)
-    out += f'<h3>Lagen närmast dig</h3><div class="card list">{items}</div>'
+    parts["summary"] = ('<div class="card big3" data-enter>' + "".join(
+        f'<div><b class="num" data-count="{v}" data-suffix="{u}">{v}{u}</b><span>{l}</span></div>' for v, u, l in stats)
+        + f'</div><div class="note">{note}</div>')
     if S["diffs"]:
         items = "".join(
             f'<div class="df"><span class="{"pos" if d > 0 else "neg"}">{"Du har" if d > 0 else "Rivalen har"}</span>'
             f'<b>{esc(pname(D, i))}{" (C)" if c else ""}</b><em class="{"pos" if d > 0 else "neg"}">{d:+.1f}</em></div>'
             for d, i, c in S["diffs"])
-        out += (f'<h3>Skillnader mot {esc(rv["lag"])}</h3><div class="card">{items}'
-                f'<div class="note">xP {period} som skiljer era trupper, med bästa elvan varje omgång. (C) = kapten hos någon av er ibland.</div></div>')
-    out += (f'<div class="note">{S["runs"]} simuleringar av {period}. Alla lag behåller sin nuvarande trupp och ställer upp sin '
-            'bästa elva med bästa kaptenen. Chips och framtida byten räknas inte – inte heller dina, så planen kan förbättra siffrorna.</div>')
-    return out
+        parts["diffs"] = (f'<h2>Skillnader mot {esc(rv["lag"])}</h2><div class="card">{items}'
+                          f'<div class="note">xP {period} som skiljer era trupper, med bästa elvan varje omgång. (C) = kapten hos någon av er ibland.</div></div>')
+    parts["note"] = (f'<div class="note">{S["runs"]} simuleringar av {period}. Alla lag behåller sin nuvarande trupp och ställer upp sin '
+                     'bästa elva med bästa kaptenen. Chips och framtida byten räknas inte – inte heller dina, så planen kan förbättra siffrorna.</div>')
+    return parts
 
 
 # ======================================================================= bilder, ikon och utdata
@@ -2533,6 +2580,48 @@ def image_css(D, site_mode):
     return "\n".join(rules)
 
 
+FONT_CSS_URL = "https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&display=swap"
+FONT_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+
+def font_files():
+    """Saira Condensed 600/800 (latin) som woff2, hämtas en gång och sparas. {vikt: bytes}."""
+    out = {}
+    for w in (600, 800):
+        fp = os.path.join(IMG_CACHE, f"saira-{w}.woff2")
+        if os.path.exists(fp) and os.path.getsize(fp) > 0:
+            with open(fp, "rb") as fh:
+                out[w] = fh.read()
+    if len(out) == 2 or os.environ.get("FPL_MOCK"):
+        return out
+    try:
+        req = urllib.request.Request(FONT_CSS_URL, headers={"User-Agent": FONT_UA})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            css = r.read().decode("utf-8")
+        for block in css.split("@font-face")[1:]:
+            m_w = re.search(r"font-weight:\s*(\d+)", block)
+            m_u = re.search(r"src:\s*url\((https://[^)]+\.woff2)\)", block)
+            if m_w and m_u and "U+0000-00FF" in block:
+                w = int(m_w.group(1))
+                data = fetch_bytes(m_u.group(1), f"saira-{w}.woff2")
+                if data:
+                    out[w] = data
+    except Exception:
+        pass
+    return out
+
+
+def font_css(D, site_mode):
+    import base64
+    fonts = getattr(D, "fonts", {})
+    css = ""
+    for w, data in sorted(fonts.items()):
+        url = f"fonts/saira-{w}.woff2" if site_mode else f"data:font/woff2;base64,{base64.b64encode(data).decode()}"
+        css += (f'@font-face{{font-family:"Saira Condensed";font-style:normal;font-weight:{w};font-display:swap;'
+                f'src:url({url}) format("woff2")}}')
+    return css
+
+
 def png_icon(size=180):
     """Hemskärmsikon utan bibliotek: mörk bakgrund, grön ring och en vit boll."""
     import zlib, struct
@@ -2573,6 +2662,11 @@ def write_output(D, page):
         for name, data in kinds.values():
             with open(os.path.join(img, name), "wb") as fh:
                 fh.write(data)
+    fdir = os.path.join(SITE, "fonts")
+    os.makedirs(fdir, exist_ok=True)
+    for w, data in getattr(D, "fonts", {}).items():
+        with open(os.path.join(fdir, f"saira-{w}.woff2"), "wb") as fh:
+            fh.write(data)
     with open(os.path.join(SITE, "apple-touch-icon.png"), "wb") as fh:
         fh.write(png_icon(180))
     with open(os.path.join(SITE, "icon-512.png"), "wb") as fh:
@@ -2612,9 +2706,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             left = f' · <b data-cd>om {f"{d_} d " if d_ else ""}{h_} h{"" if d_ else f" {int(sec % 3600 // 60)} min"}</b>'
     name = e.get("name", "Mitt lag")
     repo = os.environ.get("GITHUB_REPOSITORY", "")
-    upd = (f'<a class="upd" href="https://github.com/{esc(repo)}/actions/workflows/fpl.yml">Uppdatera nu</a>'
+    upd = (f'<a class="btn upd" href="https://github.com/{esc(repo)}/actions/workflows/fpl.yml">Uppdatera nu</a>'
            if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) else "")
-    top = (f'<header class="top"><div class="top-in"><div class="k">GW{gw0} · {esc(style_name)}</div>'
+    top = (f'<header class="top" data-enter><div class="top-in"><div class="k">GW{gw0} · {esc(style_name)}</div>'
            f'<h1>{esc(name)}</h1><div class="toprow"><div class="dl" data-dl="{esc(D.deadline)}">Deadline {esc(dl)}{left}</div>{upd}</div>'
            f'<div class="kpis">' + "".join(f'<div class="kpi"><b>{v}</b><span>{esc(l)}</span></div>' for v, l in kpis)
            + "</div></div></header>")
@@ -2629,7 +2723,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         warn += ('<div class="wl">Fria byten är beräknat. Kolla siffran i appen innan du gör flera byten.</div>')
 
     # ---------------------------------------------------------------- gör detta nu
-    nowh = f'<div class="card now"><div class="lbl">Inför GW{gw0}</div>'
+    nowh = f'<div class="card now" data-enter><div class="lbl">Veckans drag · GW{gw0}</div>'
     if now["chip"]:
         nowh += f'<div style="margin:8px 0 2px">{chip_badge(now["chip"])}</div>'
     if D.pending:
@@ -2655,17 +2749,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         nowh += ('<div class="big">Spara bytet</div><div class="s">Inget byte ger tillräckligt just nu. '
                  'Du får ett extra fritt byte nästa omgång.</div>')
         nowh += why_box(explain_step(D, now, alts))
-    nowh += (f'<div class="capline"><div><span>Kapten</span><b>{esc(pname(D, now["cap"]))}</b><i>{now["cap_pts"]:.1f} xP · '
-             f'{esc(fx_inline(D, D.club[now["cap"]], gw0))}</i></div>'
-             f'<div><span>Vice</span><b>{esc(pname(D, now["vice"]))}</b><i>{xp0[now["vice"]]:.1f} xP</i></div></div>')
-    nowh += why_box(explain_captain(D, plan, now["cap"], now["vice"]), "Därför den kaptenen")
-    safe = max(now["xi"], key=lambda i: xp0[i])
-    if safe != now["cap"]:
-        nowh += (f'<div class="s" style="margin-top:10px">Säkraste kaptenen är <b>{esc(pname(D, safe))}</b> ({xp0[safe]:.1f} xP). '
-                 f'Spelstilen {esc(style_name)} väljer {esc(pname(D, now["cap"]))}, {"kapten hos" if D.ref else "ägd av"} {pct(cap_share(D, now["cap"]))} {where}, '
-                 f'för chansen att klättra.</div>')
     nowh += warn + "</div>"
-    nowh += pitch(D, now["xi"], now["bench"], now["cap"], now["vice"], xp0)
+    pitch_html = (f'<h2>Startelvan <small>GW{gw0}</small></h2>'
+                  + pitch(D, now["xi"], now["bench"], now["cap"], now["vice"], xp0))
 
     alt_rows = []
     for g, o, i in alts:
@@ -2680,7 +2766,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     alt_html = (table(heads, alt_rows, num=tuple(range(2, len(heads)))) if alt_rows
                 else "<div class='mut s'>Inga lönsamma byten ryms i budgeten.</div>")
     alt_html += f"<div class='note'>Bästa enskilda byten med pengarna du har. xP över {nh} omgångar. Låg EO = du kan klättra på honom.</div>"
-    nowh += f'<details><summary>Andra bra byten <small>{len(alts)} st</small></summary><div class="in">{alt_html}</div></details>'
+    alt_details = f'<details><summary>Andra bra byten <small>{len(alts)} st</small></summary><div class="in">{alt_html}</div></details>'
 
     # ---------------------------------------------------------------- plan
     cards = ""
@@ -2704,8 +2790,8 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         what = CHIP_NAME[st["chip"]] if st["chip"] else (f'{len(st["moves"])} byte{"n" if len(st["moves"]) > 1 else ""}' if st["moves"] else "spara")
         tiles += (f'<a class="tile {CHIP_CLS.get(st["chip"], "")}" href="#gw{st["gw"]}"><b>GW{st["gw"]}</b>'
                   f'<span>{esc(what)}</span><i>{st["pts"]:.0f} xP</i></a>')
-    plan_html = (f'<section id="plan"><h2>Plan {nh} omgångar <small>svep →</small></h2><div class="tl">{tiles}</div><div class="gws">{cards}</div>'
-                 f'<div class="note">Totalt {sum(s["pts"] for s in plan):.0f} xP GW{D.gws[0]}–{D.gws[-1]}, minuspoäng inräknade.</div>{alt_paths(D, plan)}</section>')
+    plan_html = (f'<h2>Plan {nh} omgångar <small>svep →</small></h2><div class="tl">{tiles}</div><div class="gws">{cards}</div>'
+                 f'<div class="note">Totalt {sum(s["pts"] for s in plan):.0f} xP GW{D.gws[0]}–{D.gws[-1]}, minuspoäng inräknade.</div>{alt_paths(D, plan)}')
 
     # ---------------------------------------------------------------- kapten
     cands = sorted(now["squad"], key=lambda i: -xp0[i])[:6]
@@ -2724,41 +2810,63 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                  f'<div class="v">{xp0[i]:.1f}</div>'
                  f'<div class="meta"><span class="pill">Mål <b>{pct(pg)}</b></span><span class="pill">Mål/assist <b>{pct(pgi)}</b></span>{share}</div>'
                  '</div>')
-    cap_html = (f'<section id="kapten"><h2>Kapten <small>GW{gw0}</small></h2><div class="card">{caps}</div>'
-                '<div class="note">En kapten som många har ger säkra poäng. En som få har ger chansen att klättra, och risken att tappa.</div></section>')
+    def goal_p(i):
+        det = D.detail.get(i, {})
+        return det.get("_avail", 1.0) * (1 - math.exp(-det.get("_xg", 0)))
+    capc = (f'<div class="card capcard"><div class="arms">'
+            f'<div><span class="arm">C</span><b>{esc(pname(D, now["cap"]))}</b><i class="num" data-count="{now["cap_pts"]:.1f}">{now["cap_pts"]:.1f}</i>'
+            f'<small>xP · {esc(fx_inline(D, D.club[now["cap"]], gw0))}</small></div>'
+            f'<div><span class="arm v">V</span><b>{esc(pname(D, now["vice"]))}</b><i class="num">{xp0[now["vice"]]:.1f}</i>'
+            f'<small>xP · {esc(fx_inline(D, D.club[now["vice"]], gw0))}</small></div></div>')
+    capc += why_box(explain_captain(D, plan, now["cap"], now["vice"]))
+    nxt3 = [i for i in sorted(now["xi"], key=lambda i: -xp0[i]) if i not in (now["cap"], now["vice"])][:3]
+    capc += ('<div class="next3">' + "".join(f'<div><b>{esc(pname(D, i))}</b><span>{xp0[i]:.1f} xP · mål {pct(goal_p(i))}</span></div>'
+                                             for i in nxt3) + "</div>")
+    safe = max(now["xi"], key=lambda i: xp0[i])
+    if safe != now["cap"]:
+        capc += (f'<div class="s mut" style="margin-top:8px">Säkraste kaptenen är <b>{esc(pname(D, safe))}</b> ({xp0[safe]:.1f} xP). '
+                 f'Spelstilen {esc(style_name)} väljer {esc(pname(D, now["cap"]))}, {"kapten hos" if D.ref else "ägd av"} {pct(cap_share(D, now["cap"]))} {where}, '
+                 f'för chansen att klättra.</div>')
+    capc += "</div>"
+    cap_html = (f'<h2>Kapten <small>GW{gw0}</small></h2>{capc}'
+                f'<details><summary>Alla kaptenskandidater <small>{len(cands)} st</small></summary><div class="in">{caps}'
+                '<div class="note">En kapten som många har ger säkra poäng. En som få har ger chansen att klättra, och risken att tappa.</div></div></details>')
 
     # ---------------------------------------------------------------- liga
     league_html = ""
     if D.ref:
         R = D.ref
         me = R.get("me")
+        P = sim_parts(D, sim)
+        simt = {t["entry"]: t for t in (sim or {}).get("teams", [])}
         lst = R["rows"]
-        if me:
+        if me and len(lst) > 20:
             k = next(n for n, r in enumerate(lst) if r["entry"] == me["entry"])
             if k > 8 and lst[0]["rank"] == 1:
                 lst = lst[:3] + [None] + lst[k - 4:k + 5]
             else:
-                lst = lst[max(0, k - 5):k + 6]
-        else:
-            lst = lst[:10]
-        rows, rc = [], []
+                lst = lst[max(0, k - 6):k + 7]
+        elif len(lst) > 20:
+            lst = lst[:12]
+        mxw = max([t["vinst"] for t in simt.values()] + [1])
+        rows = '<div class="lt-h"><span>#</span><span>Lag</span><span>Poäng</span><span>Vinst</span></div>'
         for r in lst:
             if r is None:
-                rows.append(["…", "", "", "", ""])
-                rc.append("")
+                rows += '<div class="lt-gap">…</div>'
                 continue
             mine = bool(me and r["entry"] == me["entry"])
-            cp = pname(D, r["_cap"]) if r.get("_cap") in D.players else ""
+            cp = pname(D, r["_cap"]) if r.get("_cap") in D.players else "–"
             gap = (r["total"] - me["total"]) if me else 0
-            rows.append([str(r["rank"]), f"<b>{esc(r['entry_name'])}</b><span class='s mut'>{esc(r['player_name'])}</span>",
-                         str(r["total"]), (f"{gap:+d}" if me and not mine else ""), esc(cp)])
-            rc.append("me" if mine else "")
-        league_html += f'<div class="card">{table(["#", "Lag", "Poäng", "Diff", "Kapten nu"], rows, num=(0, 2, 3), row_cls=rc)}'
-        league_html += f'<div class="note">Kapten nu = rivalens kapten i den pågående omgången (GW{D.pick_gw}).</div>'
-        if R["chips"]:
-            league_html += ('<div class="note">Chips i ligan förra omgången: '
-                            + esc(", ".join(f"{CHIP_NAME.get(k, k)} ×{v}" for k, v in R["chips"].items())) + "</div>")
-        league_html += "</div>"
+            t = simt.get(r["entry"])
+            win = (f'<b>{t["vinst"]:.0f}%</b><div class="bar"><i style="--w:{100 * t["vinst"] / mxw:.0f}%"></i></div>' if t else "<b>–</b>")
+            more = (f'<div class="lt-more"><span>Topp 3 <b>{t["topp3"]:.0f}%</b></span><span>Snittplats <b>{t["snittplats"]:.1f}</b></span>'
+                    + ("" if mine else f'<span>Du slutar före <b>{t["fore"]:.0f}%</b></span>') + "</div>") if t else ""
+            rows += (f'<details class="lt{" me" if mine else ""}"><summary><span class="lp">{r["rank"]}</span>'
+                     f'<span class="ln"><b>{esc(r["entry_name"])}</b><small>{esc(r["player_name"])} · C: {esc(cp)}</small></span>'
+                     f'<span class="lpt"><b>{r["total"]}</b><small>{"" if mine or not me else f"{gap:+d}"}</small></span>'
+                     f'<span class="lw">{win}</span></summary>{more}</details>')
+        table_html = (f'<h2>Tabellen <small>tryck på ett lag</small></h2><div class="card ltable">{rows}</div>'
+                      f'<div class="note">C = rivalens kapten i den pågående omgången (GW{D.pick_gw}). Vinst = chans att vinna ligan i simuleringen.</div>')
 
         def plist(ids, sign):
             out = ""
@@ -2770,11 +2878,19 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             return out or "<div class='mut s'>Inga.</div>"
         threats = sorted([i for i in D.players if i not in D.squad and R["eo_next"].get(i, 0) >= 0.3], key=lambda i: -D.xp_h[i] * R["eo_next"][i])
         weapons = sorted(D.squad, key=lambda i: R["eo_next"].get(i, 0))
-        league_html += (f'<h3>Hot – motståndarna har dem, inte du</h3><div class="card list">{plist(threats[:8], -1)}</div>'
-                        f'<h3>Dina vapen – få motståndare har dem</h3><div class="card list">{plist(weapons[:6], 1)}</div>'
-                        '<div class="note">EO = effektivt ägande i startelvan, kapten räknas dubbelt. Siffran till höger är poäng du tar in (+) '
-                        f'eller riskerar att tappa (−) mot ligan över {nh} omgångar.</div>')
-        league_html = f'<section id="liga"><h2>Ligan <small>{esc(R["name"])}</small></h2>{sim_html(D, sim)}{league_html}</section>'
+        hot = (f'<h2>Hot <small>motståndarna har dem, inte du</small></h2><div class="card list">{plist(threats[:8], -1)}</div>'
+               f'<h2>Dina vapen <small>få motståndare har dem</small></h2><div class="card list">{plist(weapons[:6], 1)}</div>'
+               '<div class="note">EO = effektivt ägande i startelvan, kapten räknas dubbelt. Siffran till höger är poäng du tar in (+) '
+               f'eller riskerar att tappa (−) mot ligan över {nh} omgångar.</div>')
+        chips_l = ""
+        if R["chips"]:
+            chips_l = ('<h2>Chips i ligan</h2><div class="card">'
+                       + esc(", ".join(f"{CHIP_NAME.get(k, k)} ×{v}" for k, v in R["chips"].items()))
+                       + f'<div class="note">Använda förra omgången (GW{D.pick_gw}).</div></div>')
+        league_html = (f'<h2>{esc(R["name"])} <small>{R["n"]} lag</small></h2>{P["summary"]}<div class="chalk"></div>{table_html}'
+                       f'{P["caps"]}{P["diffs"]}{hot}{chips_l}{P["note"]}')
+    else:
+        league_html = '<div class="card mut">Ingen liga vald. Välj en med python3 fpl_planer.py (utan snabb).</div>'
 
     # ---------------------------------------------------------------- difs
     budget = {pos: bank + max([D.sell[i] for i in D.squad if POS[i] == pos] or [0]) for pos in POS_NAME}
@@ -2790,11 +2906,11 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                         + [f"<b>{D.xp_h[i]:.1f}</b>", f"{xp0[i]:.1f}", afford])
         heads = ["Spelare", "Ägd"] + (["EO liga"] if D.ref else []) + ["xP", f"GW{gw0}", "Råd"]
         body = table(heads, rows, num=tuple(range(1, len(heads)))) if rows else "<div class='mut s'>Inga som passar just nu.</div>"
-        dif_html += f'<details{" open" if pos == 3 else ""}><summary>{POS_LONG[pos]} <small>{len(rows)} st</small></summary><div class="in">{body}</div></details>'
+        dif_html += f'<div class="pp pp{pos}"><div class="card">{body}</div></div>'
     ref_txt = f'jämfört med {D.ref["n"]} lag i {esc(D.ref["name"])}' if D.ref else "jämfört med alla FPL-lag"
-    dif_html = (f'<section id="difs"><h2>Difs <small>att klättra med</small></h2>{dif_html}'
+    dif_html = (f'<h2>Difs <small>att klättra med</small></h2>{dif_html}'
                 f'<div class="note">Ägande {ref_txt}. Dif = ägs av färre än {DIF_GLOBAL:.0f}% och under {DIF_LEAGUE * 100:.0f}% EO i ligan, '
-                'och startar oftast. Råd ✓ = går att köpa med banken plus din dyraste spelare på positionen.</div></section>')
+                'och startar oftast. Råd ✓ = går att köpa med banken plus din dyraste spelare på positionen.</div>')
 
     # ---------------------------------------------------------------- chips
     rows = ""
@@ -2808,7 +2924,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         else:
             when, val, v = "Senare", "utanför planen", 0
         rows += (f'<div class="ch"><div style="flex:1;min-width:0">{chip_badge(c["chip"])}<div class="s mut" style="margin-top:5px">{win}</div>'
-                 f'<div class="bar"><i style="width:{int(100 * abs(v or 0) / mxv)}%"></i></div></div>'
+                 f'<div class="bar"><i style="--w:{int(100 * abs(v or 0) / mxv)}%"></i></div></div>'
                  f'<div class="r"><b>{when}</b><div class="s mut">{val}</div></div></div>')
     if not rows:
         rows = '<div class="mut">Inga chips kvar.</div>'
@@ -2828,9 +2944,17 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     uns = sum(D.unscheduled.values()) // 2
     if uns:
         season += f'<div class="note">{uns} matcher saknar datum – de blir ofta dubbelomgångar senare.</div>'
-    chip_html = (f'<section id="chips"><h2>Chips</h2><div class="card">{rows}</div><div class="note">Redan använda: {esc(used)}.</div>'
-                 f'<details><summary>Värde per omgång</summary><div class="in">{vt}<div class="note">xP som chipet ger just den omgången.</div></div></details>'
-                 f'<details><summary>Blank- och dubbelomgångar</summary><div class="in">{season}</div></details></section>')
+    chip_html = (f'<h3>Chips</h3><div class="card">{rows}</div><div class="note">Redan använda: {esc(used)}.</div>'
+                 f'<details><summary>Chipvärde per omgång</summary><div class="in">{vt}<div class="note">xP som chipet ger just den omgången.</div></div></details>'
+                 f'<details><summary>Blank- och dubbelomgångar</summary><div class="in">{season}</div></details>')
+    soon_c = [c for c in chip_info if (c["gw"] and c["gw"] <= D.gws[min(2, nh - 1)]) or c["expires"]]
+    chip_soon = ""
+    if soon_c:
+        items = ""
+        for c in soon_c:
+            when = f'GW{c["gw"]} · +{c["value"]:.1f} xP' if c["gw"] else f'går ut efter GW{c["stop"]}'
+            items += f'<div class="it"><div>{chip_badge(c["chip"])}</div><div class="r"><b>{esc(when)}</b></div></div>'
+        chip_soon = f'<h2>Chip</h2><div class="card list">{items}</div>'
 
     # ---------------------------------------------------------------- matcher
     grid = "<div></div>" + "".join(f'<div class="hd">{g}</div>' for g in D.gws) + '<div class="hd">Σ</div>'
@@ -2863,12 +2987,12 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     cup_list = (f'<details><summary>Cup- och Europamatcher <small>rotationsrisk</small></summary><div class="in list">{cup_rows}'
                 '<div class="note">Från FPL Core Insights (github.com/olbauday/FPL-Core-Insights). Matcher syns när lottningen är klar.</div></div></details>'
                 if cup_rows else "")
-    fx_html = (f'<section id="matcher"><h2>Matcher <small>GW{D.gws[0]}–{D.gws[-1]}</small></h2>'
-               f'<div class="card">{squad_fx}<div class="note">VERSALER = hemma. Siffran = xP. Färg = egen svårighet från lagens xG. '
-               f'Gul kant = laget spelar cup- eller Europamatch högst {CUP_DAYS} dagar innan (rotationsrisk).</div></div>{cup_list}'
+    my_fx = (f'<h3>Dina spelares matcher <small>GW{D.gws[0]}–{D.gws[-1]}</small></h3>'
+             f'<div class="card">{squad_fx}<div class="note">VERSALER = hemma. Siffran = xP. Färg = egen svårighet från lagens xG. '
+             f'Gul kant = laget spelar cup- eller Europamatch högst {CUP_DAYS} dagar innan (rotationsrisk).</div></div>')
+    fx_html = (f'<h2>Matcher <small>GW{D.gws[0]}–{D.gws[-1]}</small></h2>{cup_list}'
                f'<details><summary>Alla lag – bäst för anfall <small>förv. mål</small></summary><div class="in">{team_grid(sorted(trows, key=lambda r: -r[0]), "Mål", 0)}</div></details>'
-               f'<details><summary>Alla lag – bäst för försvar <small>nollor</small></summary><div class="in">{team_grid(sorted(trows, key=lambda r: -r[1]), "CS", 1)}</div></details>'
-               '</section>')
+               f'<details><summary>Alla lag – bäst för försvar <small>nollor</small></summary><div class="in">{team_grid(sorted(trows, key=lambda r: -r[1]), "CS", 1)}</div></details>')
 
     # ---------------------------------------------------------------- statistik
     stat_html = ""
@@ -2900,9 +3024,11 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         order = [0, 1, 2, 3, k_own] + [k for k in range(4, len(heads)) if k != k_own]
         heads = [heads[k] for k in order]
         rows = [[r[k] for k in order] for r in rows]
-        stat_html += (f'<details><summary>{POS_LONG[pos]} <small>topp 15</small></summary><div class="in">'
+        stat_html += (f'<div class="pp pp{pos}"><div class="card">'
                       + table(heads, rows, num=tuple(range(1, len(heads) - 2)), cls="stick", extra=tuple(range(5, len(heads))))
-                      + "</div></details>")
+                      + "</div></div>")
+        if pos == 4:
+            stat_html = f'<h2>Statistik <small>topp 15 · xP {nh} omg.</small></h2>' + stat_html
     val = [i for i in D.players if D.players[i].get("status") in ("a", "d") and D.feat[i]["pstart"] >= 0.6]
     val.sort(key=lambda i: -D.xp_h[i] / (D.cost[i] / 10))
     vrows = [[player_cell(D, i), f"<b>{D.xp_h[i] / (D.cost[i] / 10):.2f}</b>", f"{D.xp_h[i]:.1f}"] for i in val[:12]]
@@ -2920,9 +3046,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         stat_html += ('<details><summary>Fasta situationer per lag <small>xG per match</small></summary><div class="in">'
                       + table(["Lag", "Fasta xG", "Straffar"], srows, num=(1, 2))
                       + '<div class="note">Bra för försvarare som tar hörnor eller nickar in dem.</div></div></details>')
-    stat_html = (f'<section id="stats"><h2>Statistik <small>xP {nh} omg.</small></h2>{stat_html}'
+    stat_html = (f'{stat_html}'
                  '<div class="note">Start = chans att starta. DC = andel starter med defensiva bidrag över tröskeln (+2 p). '
-                 'Pris ↑/↓ = trolig prisändring i natt (nettoköp i förhållande till antal ägare). Netto = köpt minus sålt denna omgång i tusental. Kolumnen Spelare står still när du sveper.</div></section>')
+                 'Pris ↑/↓ = trolig prisändring i natt (nettoköp i förhållande till antal ägare). Netto = köpt minus sålt denna omgång i tusental. Kolumnen Spelare står still när du sveper.</div>')
 
     # ---------------------------------------------------------------- ditt lag
     flags = ""
@@ -2972,19 +3098,28 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     else:
         acc_html = ('<div class="mut s">Samlar data. Varje körning sparar modellens xP i mappen history; '
                     'när omgången är spelad jämförs de med verkliga poäng här.</div>')
-    flags += (f'<details><summary>Modellens träffsäkerhet <small>senaste {len(acc) or 5} omg.</small></summary>'
-              f'<div class="in">{acc_html}</div></details>')
+    acc_block = (f'<div class="chalk"></div><h2>Modellens träffsäkerhet <small>{f"senaste {len(acc)} omg." if acc else "samlar data"}</small></h2>'
+                 f'<div class="card">{acc_html}</div>')
     gwp = next((r for r in D.hist.get("current", []) if r["event"] == D.pick_gw), {})
     last = f" · GW{D.pick_gw}: {gwp['points']}" if gwp.get("points") is not None else ""
     summary = (f'<div class="card big3"><div><b>{rank_s}</b><span>Ranking</span></div>'
                f'<div><b>{e.get("summary_overall_points", 0)}</b><span>Poäng{last}</span></div>'
                f'<div><b>{money(D.value)}m</b><span>Lagvärde</span></div></div>')
-    lag_html = (f'<section id="lag"><h2>Ditt lag <small>att tänka på</small></h2>{summary}{flags}'
-                f'<details><summary>Var poängen kommer ifrån <small>GW{gw0}</small></summary><div class="in">{breakdown}</div></details></section>')
+    lag_html = (f'<h2>Ditt lag <small>att tänka på</small></h2>{summary}{flags}'
+                f'<details><summary>Var poängen kommer ifrån <small>GW{gw0}</small></summary><div class="in">{breakdown}</div></details>'
+                f'{alt_details}{chip_html}{my_fx}')
 
-    links = [("nu", "Nu"), ("plan", "Plan"), ("kapten", "Kapten")] + ([("liga", "Ligan")] if D.ref else []) + \
-        [("difs", "Difs"), ("chips", "Chips"), ("matcher", "Matcher"), ("stats", "Statistik"), ("lag", "Ditt lag")]
-    nav = "<nav>" + "".join(f'<a href="#{a}">{t}</a>' for a, t in links) + "</nav>"
+    seg = "".join(f'<input type="radio" name="pos" id="pos{k}" class="segin"{" checked" if k == 3 else ""}>' for k in (1, 2, 3, 4))
+    seg += ('<div class="seg" role="radiogroup" aria-label="Position">'
+            + "".join(f'<label for="pos{k}">{POS_NAME[k]}</label>' for k in (1, 2, 3, 4)) + "</div>")
+    chalk = '<div class="chalk"></div>'
+    tab_lag = (f'<section class="tab" id="lag" aria-label="Mitt lag">{nowh}{chalk}{cap_html}{chip_soon}{chalk}{pitch_html}'
+               f'{chalk}{plan_html}{chalk}{lag_html}</section>')
+    tab_liga = f'<section class="tab" id="liga" aria-label="Ligan">{league_html}</section>'
+    tab_stats = (f'<section class="tab" id="stats" aria-label="Statistik">{seg}<div class="posw">{dif_html}{chalk}{stat_html}</div>'
+                 f'{chalk}{fx_html}{acc_block}</section>')
+    tabbar = ('<nav class="tabbar" aria-label="Flikar"><a href="#lag" data-t="lag">Mitt lag</a><a href="#liga" data-t="liga">Ligan</a>'
+              '<a href="#stats" data-t="stats">Statistik</a><i class="tabline"></i></nav>')
     head_links = ('<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="apple-touch-icon.png">'
                   if CI else "")
     stamp = datetime.now(timezone.utc)
@@ -2999,10 +3134,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
 <meta name="color-scheme" content="dark"><meta name="theme-color" content="#0a0c0b">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="FPL">{head_links}
-<title>FPL GW{gw0} · {esc(name)}</title><style>{CSS}{image_css(D, CI)}</style></head><body>{top}<main>{nav}
-<section id="nu"><h2>Gör detta nu</h2>{nowh}</section>
-{plan_html}{cap_html}{league_html}{dif_html}{chip_html}{fx_html}{stat_html}{lag_html}{foot}
-</main><script>{JS}</script></body></html>"""
+<title>FPL GW{gw0} · {esc(name)}</title><style>{font_css(D, CI)}{CSS}{image_css(D, CI)}</style></head><body>{top}<main>
+{tab_lag}{tab_liga}{tab_stats}{foot}
+</main>{tabbar}<script>{JS}</script></body></html>"""
 
 
 # ======================================================================= huvudprogram
@@ -3136,6 +3270,7 @@ def main():
         except Exception as e:      # simuleringen får aldrig stoppa rapporten
             print(f"  ! ligasimuleringen misslyckades ({e})")
     D.images = team_images(D)
+    D.fonts = font_files()
     write_output(D, build_report(D, plan, info, vals, bank, ft, cfg, style_name, alts, sim))
 
     now = plan[0]
