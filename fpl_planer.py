@@ -285,6 +285,7 @@ def load_all(cfg, horizon):
 
     # matcher per lag och omgång (hela resten av säsongen)
     D.fix = {t: {gw: [] for gw in D.future} for t in D.teams}
+    D.fx_id = {}
     D.kick = {t: {gw: [] for gw in D.future} for t in D.teams}     # avspark, parallellt med D.fix
     D.played_kicks = {t: [] for t in D.teams}                       # spelade ligamatcher
     D.unscheduled = {t: 0 for t in D.teams}
@@ -303,6 +304,7 @@ def load_all(cfg, horizon):
             D.unscheduled[fx["team_h"]] += 1
             D.unscheduled[fx["team_a"]] += 1
         elif ev in D.fix[fx["team_h"]]:
+            D.fx_id[(fx["team_h"], fx["team_a"])] = fx["id"]
             D.fix[fx["team_h"]][ev].append((fx["team_a"], True, fx.get("team_h_difficulty", 3)))
             D.fix[fx["team_a"]][ev].append((fx["team_h"], False, fx.get("team_a_difficulty", 3)))
             D.kick[fx["team_h"]][ev].append(ko)
@@ -409,6 +411,112 @@ def load_manager(D, cfg, cur):
     D.chips_used = sorted(D.hist.get("chips", []), key=lambda c: c["event"])
 
 # ======================================================================= lagstyrka
+
+
+# ======================================================================= andra modellen (SquadPilot)
+
+SP_URL = "https://raw.githubusercontent.com/baliddeki/squadpilot-models/main/{file}"
+SP_W = 0.4             # vikt för SquadPilots xP i blandningen (resten egen modell)
+SP_ODDS_W = 0.5        # vikt för SquadPilots matchodds i förväntade mål
+SP_DISAGREE = 0.30     # skillnad som räknas som att modellerna är oeniga
+
+
+def fetch_json_url(url, name):
+    """Hämtar JSON från en adress (sparas i cachen). None om den inte går att få tag på."""
+    os.makedirs(CACHE, exist_ok=True)
+    fp = os.path.join(CACHE, name)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        with open(fp, "w") as fh:
+            json.dump(data, fh)
+        return data
+    except Exception:
+        try:
+            with open(fp) as fh:
+                return json.load(fh)
+        except Exception:
+            return None
+
+
+def load_squadpilot(D):
+    """SquadPilot-models: en andra, oberoende xP-modell (golv/tak, startchans), matchodds,
+    chipstatistik och EO i toppen. Allt är valfritt - saknas eller passar inte filerna används bara egen modell."""
+    D.sp, D.sp_odds, D.sp_eo, D.sp_priors, D.sp_gen, D.sp_eo_gen = {}, {}, {}, {}, "", ""
+    if os.environ.get("FPL_MOCK") or os.environ.get("FPL_NO_SP"):
+        return
+    first = D.deadlines.get(1)
+    season = f"{first.year}-{str(first.year + 1)[2:]}" if first else ""
+    print("Hämtar andra modellen (SquadPilot) ...")
+    with ThreadPoolExecutor(3) as ex:
+        b, c, o = ex.map(lambda fl: fetch_json_url(SP_URL.format(file=fl), "sp_" + fl),
+                         ["model_bundle.json", "calibrated_parameters.json", "ownership.json"])
+    if b and b.get("schema_version") == 2 and b.get("season") == season:
+        D.sp_gen = str(b.get("generated_at", ""))[:10]
+        for pid, pl in (b.get("players") or {}).items():
+            try:
+                i = int(pid)
+            except ValueError:
+                continue
+            if i not in D.players:
+                continue
+            for g, r in (pl.get("gameweeks") or {}).items():
+                try:
+                    gw = int(g)
+                except ValueError:
+                    continue
+                if gw in D.gws and isinstance(r, dict) and r.get("mean") is not None:
+                    D.sp.setdefault(gw, {})[i] = {"mean": f(r.get("mean")), "floor": f(r.get("floor")),
+                                                   "ceil": f(r.get("ceiling")), "emin": f(r.get("expected_minutes")),
+                                                   "start": f(r.get("start_probability"), None)}
+    elif b:
+        print(f"  ! SquadPilot har annat format/säsong ({b.get('schema_version')}, {b.get('season')}) - används inte")
+    if c and c.get("schema_version") == 2 and c.get("season", season) == season:
+        for fid, v in ((c.get("fixture_odds") or {}).get("goals") or {}).items():
+            try:
+                D.sp_odds[int(fid)] = (float(v[0]), float(v[1]))
+            except (ValueError, TypeError, IndexError):
+                pass
+        D.sp_priors = c.get("chip_priors") or {}
+    if o and o.get("schema_version") == 1 and o.get("season") == season:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(o["generated_at"]).replace("Z", "+00:00"))).days
+        except Exception:
+            age = 99
+        if age <= 7:
+            D.sp_eo = {int(k): f(v) for k, v in (o.get("effective_ownership") or {}).items() if str(k).isdigit()}
+            D.sp_eo_gen = str(o.get("generated_at", ""))[:10]
+    if D.sp:
+        print(f"  {sum(len(v) for v in D.sp.values())} spelar-omgångar, {len(D.sp_odds)} matchodds")
+
+
+def blend_squadpilot(D):
+    """Blandar egen xP med SquadPilots (bara omgångar och spelare som båda har). Egen xP sparas i D.xp_ours."""
+    D.xp_ours = {gw: dict(v) for gw, v in D.xp.items()}
+    D.xp_sp = {}
+    if not D.sp:
+        return
+    w = getattr(D, "sp_weight", SP_W)
+    for gw in D.gws:
+        sp = D.sp.get(gw)
+        if not sp:
+            continue
+        for i, r in sp.items():
+            if i in D.xp[gw]:
+                D.xp_sp.setdefault(gw, {})[i] = r["mean"]
+                D.xp[gw][i] = round((1 - w) * D.xp[gw][i] + w * r["mean"], 3)
+    D.xp_h = {i: sum(D.xp[gw][i] for gw in D.gws) for i in D.players}
+
+
+def sp_disagree(D, i, gw):
+    """Text om modellerna skiljer sig mer än 30 % för spelaren i omgången, annars tom."""
+    a, b = D.xp_ours.get(gw, {}).get(i), (getattr(D, "xp_sp", {}).get(gw) or {}).get(i)
+    if a is None or b is None or max(a, b) < 1.0:
+        return ""
+    if abs(a - b) / max(a, b) > SP_DISAGREE:
+        return f"Modellerna är oeniga: egen {a:.1f}, SquadPilot {b:.1f} xP"
+    return ""
 
 
 # ======================================================================= cup- och Europamatcher (FPL Core Insights)
@@ -678,10 +786,22 @@ def fixture_lambdas(D, team, opp, home, diff):
         hm = D.home if home else 1 / D.home
         lam_for = D.mu * D.att[team] * D.dfn[opp] * hm
         lam_ag = D.mu * D.att[opp] * D.dfn[team] / hm
-        return lam_for, lam_ag, D.dfn[opp] * hm, D.att[opp] / hm
-    m = 1 + 0.12 * (3 - diff)
-    hm = 1.08 if home else 0.93
-    return 1.4 * m * hm, 1.4 / (m * hm), m * hm, 1 / (m * hm)
+        am, dm = D.dfn[opp] * hm, D.att[opp] / hm
+    else:
+        m = 1 + 0.12 * (3 - diff)
+        hm = 1.08 if home else 0.93
+        lam_for, lam_ag, am, dm = 1.4 * m * hm, 1.4 / (m * hm), m * hm, 1 / (m * hm)
+    odds = getattr(D, "sp_odds", None)
+    if odds:
+        fid = D.fx_id.get((team, opp) if home else (opp, team))
+        o = odds.get(fid)
+        if o and o[0] > 0 and o[1] > 0:
+            of, oa = (o[0], o[1]) if home else (o[1], o[0])
+            nf = (1 - SP_ODDS_W) * lam_for + SP_ODDS_W * of
+            na = (1 - SP_ODDS_W) * lam_ag + SP_ODDS_W * oa
+            am, dm = am * nf / lam_for, dm * na / lam_ag
+            lam_for, lam_ag = nf, na
+    return lam_for, lam_ag, am, dm
 
 # ======================================================================= spelarstatistik
 
@@ -950,6 +1070,10 @@ def card_bans(D):
 def project(D):
     team_ratings(D)
     player_features(D)
+    sp0 = (getattr(D, "sp", {}) or {}).get(D.gws[0], {})
+    for i, r in sp0.items():          # lite speltid i år: SquadPilots minutmodell väger lika mycket som vår
+        if r.get("start") is not None and f(D.players[i].get("minutes")) < HIST_MIN and i in D.feat:
+            D.feat[i]["pstart"] = clamp(0.5 * D.feat[i]["pstart"] + 0.5 * r["start"], 0.0, 0.97)
     D.rest = {t: rest_days(D, t) for t in D.teams}
     D.xp = {gw: {} for gw in D.gws}
     D.detail = {}
@@ -984,6 +1108,7 @@ def project(D):
             else:
                 D.p0[gw][i] = clamp(1 - availability(D, p, gw, k) * plays * D.ban_ok.get(i, {}).get(gw, 1.0), 0, 1)
     D.xp_h = {i: sum(D.xp[gw][i] for gw in D.gws) for i in D.players}
+    blend_squadpilot(D)
 
 # ======================================================================= ligan och difs
 
@@ -2388,6 +2513,8 @@ def explain_move(D, plan, o, i, k=0):
     e = eo_of(D, i)
     if e < 0.3:
         pts.append(f"Ägs av {pct(e)} {'i ligan' if D.ref else 'globalt'}. Du klättrar om han levererar")
+    dis = sp_disagree(D, i, gws[0])
+    pts = pts[:3] + [dis] if dis else pts
     return pts[:4]
 
 
@@ -2400,6 +2527,14 @@ def explain_step(D, step, alts=None):
         best = max((g for g, _, _ in alts or []), default=0.0)
         return [f"Spara: bästa bytet ger bara +{nfmt(best)}. Två fria byten nästa vecka är värt mer"]
     return []
+
+
+def span_txt(D, i, gw):
+    """Golv och tak från SquadPilot för kaptenskortet (tomt om det saknas)."""
+    r = (getattr(D, "sp", {}) or {}).get(gw, {}).get(i)
+    if not r or r["ceil"] <= 0:
+        return ""
+    return f'<small>Golv {r["floor"]:.0f} · Tak {r["ceil"]:.0f} p</small>'
 
 
 def explain_captain(D, plan, cap, vice, k=0):
@@ -2420,6 +2555,9 @@ def explain_captain(D, plan, cap, vice, k=0):
         h = fx[0][1] if fx else None
         where = "" if h is None else (", hemmamatch" if h else " och bortamatch")
         pts.append(f"{pname(D, two)}: {nfmt(xp[cap] - xp[two])} xP lägre{where}")
+    dis = sp_disagree(D, cap, gw)
+    if dis:
+        pts.append(dis)
     return pts
 
 
@@ -2815,9 +2953,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         return det.get("_avail", 1.0) * (1 - math.exp(-det.get("_xg", 0)))
     capc = (f'<div class="card capcard"><div class="arms">'
             f'<div><span class="arm">C</span><b>{esc(pname(D, now["cap"]))}</b><i class="num" data-count="{now["cap_pts"]:.1f}">{now["cap_pts"]:.1f}</i>'
-            f'<small>xP · {esc(fx_inline(D, D.club[now["cap"]], gw0))}</small></div>'
+            f'<small>xP · {esc(fx_inline(D, D.club[now["cap"]], gw0))}</small>{span_txt(D, now["cap"], gw0)}</div>'
             f'<div><span class="arm v">V</span><b>{esc(pname(D, now["vice"]))}</b><i class="num">{xp0[now["vice"]]:.1f}</i>'
-            f'<small>xP · {esc(fx_inline(D, D.club[now["vice"]], gw0))}</small></div></div>')
+            f'<small>xP · {esc(fx_inline(D, D.club[now["vice"]], gw0))}</small>{span_txt(D, now["vice"], gw0)}</div></div>')
     capc += why_box(explain_captain(D, plan, now["cap"], now["vice"]))
     nxt3 = [i for i in sorted(now["xi"], key=lambda i: -xp0[i]) if i not in (now["cap"], now["vice"])][:3]
     capc += ('<div class="next3">' + "".join(f'<div><b>{esc(pname(D, i))}</b><span>{xp0[i]:.1f} xP · mål {pct(goal_p(i))}</span></div>'
@@ -2903,14 +3041,17 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         for i in lst[:8]:
             afford = "✓" if D.cost[i] <= budget[pos] else ""
             rows.append([player_cell(D, i), f"{D.glob_own[i] * 100:.1f}%"] + ([pct(eo_of(D, i))] if D.ref else [])
+                        + ([pct(D.sp_eo.get(i, 0.0))] if D.sp_eo else [])
                         + [f"<b>{D.xp_h[i]:.1f}</b>", f"{xp0[i]:.1f}", afford])
-        heads = ["Spelare", "Ägd"] + (["EO liga"] if D.ref else []) + ["xP", f"GW{gw0}", "Råd"]
+        heads = ["Spelare", "Ägd"] + (["EO liga"] if D.ref else []) + (["EO topp"] if D.sp_eo else []) + ["xP", f"GW{gw0}", "Råd"]
         body = table(heads, rows, num=tuple(range(1, len(heads)))) if rows else "<div class='mut s'>Inga som passar just nu.</div>"
         dif_html += f'<div class="pp pp{pos}"><div class="card">{body}</div></div>'
     ref_txt = f'jämfört med {D.ref["n"]} lag i {esc(D.ref["name"])}' if D.ref else "jämfört med alla FPL-lag"
     dif_html = (f'<h2>Difs <small>att klättra med</small></h2>{dif_html}'
                 f'<div class="note">Ägande {ref_txt}. Dif = ägs av färre än {DIF_GLOBAL:.0f}% och under {DIF_LEAGUE * 100:.0f}% EO i ligan, '
-                'och startar oftast. Råd ✓ = går att köpa med banken plus din dyraste spelare på positionen.</div>')
+                'och startar oftast. Råd ✓ = går att köpa med banken plus din dyraste spelare på positionen.'
+                + (f' EO topp = effektivt ägande bland topplagen enligt SquadPilot ({esc(D.sp_eo_gen)}).' if D.sp_eo else "")
+                + '</div>')
 
     # ---------------------------------------------------------------- chips
     rows = ""
@@ -2944,7 +3085,17 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     uns = sum(D.unscheduled.values()) // 2
     if uns:
         season += f'<div class="note">{uns} matcher saknar datum – de blir ofta dubbelomgångar senare.</div>'
-    chip_html = (f'<h3>Chips</h3><div class="card">{rows}</div><div class="note">Redan använda: {esc(used)}.</div>'
+    pri = getattr(D, "sp_priors", {}) or {}
+    def top_share(key):
+        v = sorted(((int(g), f(x)) for g, x in (pri.get(key) or {}).items() if str(g).isdigit() and int(g) >= D.next_gw),
+                   key=lambda t: -t[1])[:3]
+        return ", ".join(f"GW{g} ({x * 100:.0f} %)" for g, x in sorted(v) if x >= 0.05)
+    hist_txt = ""
+    if any(c["start"] >= 20 for c in chip_info) and (top_share("blank_share") or top_share("double_share")):
+        hist_txt = ('<div class="note">Brukar bli blank: ' + (top_share("blank_share") or "–")
+                    + '. Brukar bli dubbel: ' + (top_share("double_share") or "–")
+                    + '. Andel av de senaste säsongerna (SquadPilot). Spara Free Hit och Bench Boost till sådana omgångar.</div>')
+    chip_html = (f'<h3>Chips</h3><div class="card">{rows}</div><div class="note">Redan använda: {esc(used)}.</div>{hist_txt}'
                  f'<details><summary>Chipvärde per omgång</summary><div class="in">{vt}<div class="note">xP som chipet ger just den omgången.</div></div></details>'
                  f'<details><summary>Blank- och dubbelomgångar</summary><div class="in">{season}</div></details>')
     soon_c = [c for c in chip_info if (c["gw"] and c["gw"] <= D.gws[min(2, nh - 1)]) or c["expires"]]
@@ -2996,6 +3147,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
 
     # ---------------------------------------------------------------- statistik
     stat_html = ""
+    sp0 = (getattr(D, "sp", {}) or {}).get(gw0, {})
     for pos in (1, 2, 3, 4):
         lst = [i for i in D.players if POS[i] == pos and D.players[i].get("status") not in ("u", "n")]
         lst.sort(key=lambda i: -D.xp_h[i])
@@ -3006,7 +3158,11 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             extra = [n for k, n in (("penalties_order", "straff"), ("direct_freekicks_order", "frisp."),
                                     ("corners_and_indirect_freekicks_order", "hörnor")) if p.get(k) == 1]
             net = (p.get("transfers_in_event", 0) - p.get("transfers_out_event", 0)) / 1000
-            row = [player_cell(D, i), f"<b>{D.xp_h[i]:.1f}</b>", f"{xp0[i]:.1f}", price_cell(D, i), pct(ft_["pstart"]), f"{ft_['xg90']:.2f}", f"{ft_['xa90']:.2f}"]
+            row = [player_cell(D, i), f"<b>{D.xp_h[i]:.1f}</b>", f"{xp0[i]:.1f}", price_cell(D, i), pct(ft_["pstart"])]
+            if sp0:
+                spr = sp0.get(i, {}).get("start")
+                row.append(pct(spr) if spr is not None else "–")
+            row += [f"{ft_['xg90']:.2f}", f"{ft_['xa90']:.2f}"]
             if pos in DC_THRESHOLD:
                 row.append(pct(ft_["dc_hit"]))
             if pos == 1:
@@ -3017,7 +3173,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             row += [f"{D.xp_h[i] / (D.cost[i] / 10):.2f}", f"{D.glob_own[i] * 100:.1f}%", signed(net, 0) + "k",
                     f"<span class='mut'>{'-'.join(str(m) for m in ft_['recent_min'])}</span>", esc(", ".join(extra))]
             rows.append(row)
-        heads = ["Spelare", "xP", f"GW{gw0}", "Pris", "Start", "xG/90", "xA/90"] + (["DC"] if pos in DC_THRESHOLD else []) \
+        heads = ["Spelare", "xP", f"GW{gw0}", "Pris", "Start"] + (["Start (SP)"] if sp0 else []) + ["xG/90", "xA/90"] + (["DC"] if pos in DC_THRESHOLD else []) \
             + (["Rädd/90"] if pos == 1 else []) + (["npxG/90", "xGOT/90", "Box/90"] if D.core_ok else []) \
             + ["xP/£", "Ägd", "Netto", "Minuter", "Fasta"]
         k_own = heads.index("Ägd")                       # Ägd flyttas till femte kolumnen
@@ -3077,6 +3233,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             issues.append(f'<span class="tag t-warn">Europa i veckan</span> {D.euro[i]} min i Europa högst 3 dagar före ligamatchen')
         if p.get("penalties_order") == 1:
             issues.append(f'<span class="tag t-dif">Straffskytt</span> +{D.feat[i].get("pen90", 0):.2f} xG/90 från straffar')
+        dis = sp_disagree(D, i, gw0)
+        if dis:
+            issues.append(f'<span class="tag t-mut">Oeniga</span> {esc(dis)}')
         if issues:
             flags += f'<div class="it"><div>{player_cell(D, i)}<div class="s" style="margin-top:4px">{"<br>".join(issues)}</div></div></div>'
     flags = f'<div class="card list">{flags}</div>' if flags else '<div class="card mut">Inget att anmärka.</div>'
@@ -3127,6 +3286,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             'xP = förväntade poäng från egen modell med FPL:s poängregler: speltid, xG/xA, nollor och insläppta mål från lagens xG, '
             'räddningar, defensiva bidrag, bonus, kort och skador. Matchdata: <a href="https://github.com/olbauday/FPL-Core-Insights">FPL-Core-Insights</a> '
             '(cupmatcher, straffar, avslut, målvakter). '
+            + (f'Andra modell: <a href="https://github.com/baliddeki/squadpilot-models">SquadPilot-models</a> (genererad {esc(D.sp_gen)}), '
+               f'väger {int(getattr(D, "sp_weight", SP_W) * 100)} % i xP, plus matchodds och startchans för nya spelare. ' if getattr(D, "sp", None) else "")
+            +
             f'Fria byten {"angivet av dig" if cfg.get("_ft_manual") else "beräknat från historiken"}, '
             f'bank {"angiven av dig" if cfg.get("_bank_manual") else "från FPL"}. Planen är ett förslag, inte en garanti.</div>')
     return f"""<!doctype html><html lang="sv"><head><meta charset="utf-8">
@@ -3201,6 +3363,7 @@ def main():
     POS, CLUB = D.pos, D.club
     load_cups(D)
     load_core(D)
+    load_squadpilot(D)
     focus = focus_league(D, cfg)
     if focus and cfg.get("league_focus") != focus:   # första gången: byt till huvudligan
         cfg["league"], cfg["league_focus"] = focus, focus
