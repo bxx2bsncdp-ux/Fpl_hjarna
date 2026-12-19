@@ -10,6 +10,8 @@
   "league": 626946,
   "league_focus": 626946,
   "squadpilot": false,
+  "striker": true,
+  "fplcat": true,
   "urls": {
     "fpl_api": "https://fantasy.premierleague.com/api/",
     "core_fixtures": "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/{season}/By%20Gameweek/GW{gw}/fixtures.csv",
@@ -31,5 +33,6 @@
     "xgc_spelare": 0.5,
     "xgc_krymp_min": 450,
     "understat_xg": 0.5
-  }
+  },
+  "fplcat": true
 }

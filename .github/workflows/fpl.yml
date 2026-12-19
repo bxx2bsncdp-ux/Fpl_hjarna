@@ -30,6 +30,8 @@ jobs:
     env:
       CI: "true"
       FPL_TEAM_ID: ${{ secrets.FPL_TEAM_ID }}   # valfritt: annars används team_id i fpl_installningar.json
+      STRIKER_API_KEY: ${{ secrets.STRIKER_API_KEY }}   # valfritt: gratisnyckel från strikerapi.com, annars hoppas källan över
+      FPLCAT_API_KEY: ${{ secrets.FPLCAT_API_KEY }}     # valfritt: FPL Cat Pro-nyckel (6 omgångar), annars gratisversionen (1 omgång)
     steps:
       - uses: actions/checkout@v4
 

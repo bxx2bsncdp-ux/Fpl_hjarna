@@ -1,3 +1,26 @@
+# Testresultat 4.1
+
+Körda 2026-12-19 med Python 3.13 och 3.9.25.
+
+| Test | Resultat |
+|---|---|
+| Enhetstester, `python3 -m unittest discover -s tests` | 56 av 56 OK på 3.13 och 3.9 (48 gamla och 8 nya i `tests/test_kallor.py`) |
+| Hel körning med nät, `python3 fpl_planer.py snabb` | OK, 8 s, samma förslag som 4.0 (Evanilson → Calvert-Lewin, kapten Haaland) |
+| Hel körning på Python 3.9 | OK |
+| xP 4.0 mot 4.1 på samma sparade data (`FPL_MOCK`) | Största skillnad 0,0: modellen är orörd |
+| FPL-Core-Insights nere (fel adress, ingen cache) | Körningen går klart med samma förslag. Sidan visar "Saknas: ingen spelardata hittades". Statistiken visar bara FPL-fält (20) |
+| Understat nere ("We will come back soon") | Fortsätter utan. Sidan visar "Saknas, aldrig hämtad. Används inte i modellen" |
+| Understat nere med en gammal kopia (test) | Kopian används inte. Datum för senaste lyckade hämtning visas |
+| Sidan i Playwright, 390 och 320 px | Inget sidledsspill, inga JavaScript-fel, inga knappar under 44 px. "Statistik per källa" öppnas i spelardetaljen, och "Lagstatistik" finns i Analys |
+
+**Steg 4, korrekthet och version 4.1:** 89 av 89 tester OK på 3.13 och 3.9.25 (10 nya i `tests/test_korrekthet.py`, ett per fel: F1 bank i solverns plan och efter Free Hit, F3, F5 och regler från API:t, F7 blank och dubbelomgång, F9 samma mål, F11 formation från API:t). Hel körning med nät och med `FPL_MOCK`: OK, 7–10 s. Hel backtest `python3 tools/backtest.py`: 641 s, BACKTEST.md skriven med 4.1. Sidan i alla fem flikar i 390 och 320 px: inget sidledsspill när animationerna är klara, inga JavaScript-fel, inga synliga knappar under 44 px (de 1 px små radioknapparna är dolda kontroller med etiketter). Förslaget GW17: Evanilson → Calvert-Lewin; kapten Calvert-Lewin (stilen Balans väljer den mindre kapten-valda när skillnaden är liten: 5,11 mot Haalands 5,39 xP).
+
+**Steg 3, FPL Forecast, fplcache och FPL Cat:** 79 av 79 tester OK på 3.13 och 3.9.25 (17 nya: `tests/test_forecast.py` och `tests/test_fplcat.py`). `fixed_places` stämmer med uppräkning av alla utfall (9 decimaler) och summerar till exakt 10. Hel körning med FPL Cat-nyckel: 683 spelare för GW17–22; andra körningen inom 15 minuter använde cachen. Sidan i 390 och 320 px: inget spill och inga JavaScript-fel. Spelardetaljen visar "Andra modell: FPL Cat" med källhänvisningen, och sidan har 3 statiska länkar till fplcat.com. Nyckeln finns inte i sidan, i `statistik.json` eller i git (`.env.local` ignoreras). Backtest `--snabb`: 100 s med fplcache-kopior för 2023-24 till 2025-26 (38 av 38 omgångar) och 16 omgångar av 2026-27. Två fel hittades av testerna och rättades: säsongsmappen i `tools/fplcache.py` och fel status för en FPL Cat-kopia från fel omgång.
+
+**Steg 2, StrikerAPI:** 62 av 62 tester OK på 3.13 och 3.9.25 (6 nya). Hel körning med riktig nyckel: 142 spelare kopplade, 10 krediter använda, andra körningen samma omgång använde cachen (inga krediter). Haaland: xG 9,99 i StrikerAPI mot 12,58 i FPL, sparade separat. Sidan i 390 och 320 px: inget spill, inga JavaScript-fel, nyckeln finns varken i sidan eller i `statistik.json`. `FPL_MOCK`: källan är avstängd. Nya tester: lagförkortningar lärs in och tvetydiga namn kopplas inte, ingen nyckel ger "Saknas" utan anrop, avstängd som standard, gammal kopia används inte när API:t är nere, cache per omgång, och StrikerAPI-xG hålls separat i databasen.
+
+Nya tester (steg 1): källorna hålls isär när fält har samma namn i FPL och Core, tomma fält tas inte med, varje fält har källa, typ och täckning, Understat syns bara när hämtningen är aktuell, lagstatistik med fönster och saknade värden, gammal Understat-kopia används inte, träffsäkerheten räknar spelare med 0 minuter, och statistiken per källa filtreras på position.
+
 # Testresultat 4.0
 
 Körda 2026-12-19 på 3.6, som är samma kod som 4.0 utom versionsnumret. Enhetstesterna är körda igen på 4.0. Körningarna gjordes på sparad data (`data/raw/`, `data/raw/vaastav/`), med Python 3.13 och 3.9.

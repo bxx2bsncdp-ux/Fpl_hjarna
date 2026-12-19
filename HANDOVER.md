@@ -1,31 +1,31 @@
-# Överlämning till en ny chatt (2026-12-19)
+# Överlämning till en ny chatt (2026-12-19, 4.1)
 
 Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara användaren på svenska.
 
 ## Läget
 
-- **FPL-planeraren 4.0 är klar.** Uppdraget "3.1 → 4.0" är genomfört i faserna 1–7, alla godkända av användaren. Vad som ändrats står i ANDRINGAR.md, och testerna i TESTRESULTAT.md.
-- **Repo:** `bxx2bsncdp-ux/Fpl_hjarna` (publikt), gren `main`.
-- **Sida:** https://bxx2bsncdp-ux.github.io/Fpl_hjarna/ (byggs av `fpl.yml` fyra gånger per dygn).
+- **FPL-planeraren 4.1 är klar** på grenen `claude/fpl-4.1` (inte sammanslagen med `main`). Vad som ändrats står i ANDRINGAR.md ("Ändringar i 4.1"), testerna i TESTRESULTAT.md, källorna och FPL Forecast-analysen i KALLOR.md, granskningen i GRANSKNING_4.1.md.
+- **Repo:** `bxx2bsncdp-ux/Fpl_hjarna` (publikt). `main` har 4.0 och bygger sidan.
+- **Sida:** https://bxx2bsncdp-ux.github.io/Fpl_hjarna/ (byggs av `fpl.yml` fyra gånger per dygn från `main`).
 - **Användaren:** lag-ID står i `fpl_installningar.json`. Huvudliga **ÅsaFPL** (626946). Andra ligor: BaraBen (171609) och HedinJudas (597948).
-- **Användaren kör** på iPhone i a-Shell och läser sidan i Safari. Senaste körningen (GW17): Evanilson → Calvert-Lewin, kapten Haaland.
+- **Användaren kör** på iPhone i a-Shell och läser sidan i Safari.
 
 ## Öppet
 
-1. **Märkningen `v4.0` finns inte på GitHub.** Den förra sessionen fick inte pusha märkningar (proxyn svarade 403). Användaren skulle skapa den själv under Releases på commit 36bfab3. Kontrollera med `git ls-remote --tags origin`. Försök inte ta dig runt spärren.
-2. **Understat är inte testat mot riktig data.** När den förra sessionen försökte hämta Understat från kod nekades det ("Unauthorized Access"). Kringgå inte det. I a-Shell hämtas Understat om `"understat": true`. Saknas den räknar planeraren med 100 % FPL-xG och visar det på sidan.
-3. **Sanna prognoser:** prognoser sparas före varje deadline i `data/processed/prognoser/`. `backtest.yml` mäter dem varje tisdag mot ep_next. Det finns ännu inga avslutade omgångar med sparade prognoser, eftersom GW16 spelades 2026-12-19.
-4. **Modulindelningen** (förslag från fas 1) är inte gjord. Planeraren är en fil med avsikt. Gör den bara om användaren ber om det.
-5. **Kända modellbegränsningar** (BACKTEST.md):
-   - Spelare från £7,5 underskattas med 0,5–1 p per omgång.
-   - Taket (P90) är för lågt: 8,9 % av utfallen hamnar över P90, mot väntat 7,0 %.
-6. **`gjorda_byten`** i `fpl_installningar.json` gäller GW16 och har gått ut. Planeraren ignorerar sådana byten efter deadline (`manual_transfers_valid`).
+1. **Slå ihop `claude/fpl-4.1` med `main`** när användaren har godkänt 4.1. Först då syns 4.1 på sidan.
+2. **Hemligheter i GitHub** som användaren själv lägger in: `FPLCAT_API_KEY` (FPL Cat) och `STRIKER_API_KEY` (StrikerAPI). Utan dem används FPL Cats gratisversion (1 omgång) och StrikerAPI hoppas över. Lokalt ligger FPL Cat-nyckeln i `.env.local` (ignoreras av git).
+3. **FPL Cat:s villkor:** sidan är publik, så "Projections: FPL Cat model" med en vanlig länk till fplcat.com måste stå där siffrorna visas (källtabellen, spelardetaljen, Analys, sidfoten). Ber användaren om att ta bort den: påminn först om att det är ett villkor.
+4. **FPL Cat i xP:** på GW6–10 2026-27 hade FPL Cat lägre fel än vår modell (MSE 5,73 mot 5,86). En blandning kan inte prövas enligt regeln förrän det finns FPL Cat-data för en valideringssäsong. Följ upp med `/record` och de sparade prognoserna (`fplcat` i `xp_gw*.json`).
+5. **Märkningen `v4.0`** fanns inte på GitHub senast. Kontrollera med `git ls-remote --tags origin`.
+6. **Understat** svarar "We will come back soon". Planeraren fortsätter utan och visar det.
+7. **Kvarvarande modellbegränsningar** (BACKTEST.md): spelare från £7,5 underskattas, taket (P90) är för lågt (8,1 % över P90 mot väntat 6,2 % på 2025-26), nyförvärv med 0 minuter får xP 0, EP_BLEND och WC-värdet är antaganden.
+8. **Idéer från FPL Forecast** som inte är införda: utvärdering med en free hit-trupps riktiga poäng och standardfel i block (BETTER/WORSE/CAN'T TELL).
 
 ## Bra att veta
 
 - **Två commits innehåller modellnamnet:** 24033ed och ce0ad6e. Användaren har bestämt att de ska stå kvar. Skriv inte om historiken.
 - **SquadPilot** saknar licens. Siffrorna får bara användas lokalt och stängs av i CI (`main()`).
-- **Sparad data (`data/raw/`) finns inte i repot.** I GitHub ligger den i Actions-cachen. I en ny container finns ingen sparad data förrän planeraren har körts en gång med nät. Tillåtna värdar i miljön: fantasy.premierleague.com, resources.premierleague.com, understat.com och github-värdarna.
+- **Sparad data (`data/raw/`) finns inte i repot.** I GitHub ligger den i Actions-cachen. I en ny container finns ingen sparad data förrän planeraren har körts en gång med nät. Tillåtna värdar i miljön: fantasy.premierleague.com, resources.premierleague.com, understat.com, strikerapi.com, fplcat.com och github-värdarna. fplcache-kopiorna för backtesten hämtas med `python3 tools/fplcache.py` (kräver git).
 - **vaastav-säsongerna** för kalibrering och backtest hämtas till `data/raw/vaastav/` från raw.githubusercontent.com.
 - **Testa sidan** med Playwright, som finns förinstallerad, i 390 och 320 px. Kontrollera sidledsspill, JavaScript-fel och att knappar är minst 44 px.
 

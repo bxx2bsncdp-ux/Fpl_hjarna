@@ -6,3 +6,10 @@ __pycache__/
 *.png
 solver/
 data/processed/backtest_snabb.json
+
+# StrikerAPI-nyckel (lokalt, committas aldrig)
+.striker_nyckel
+
+# Lokala hemligheter (committas aldrig)
+.env.local
+.env

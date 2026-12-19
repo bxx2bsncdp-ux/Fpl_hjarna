@@ -1,10 +1,29 @@
 # Backtest av xP-modellen
 
-Körd 2026-12-19 med planeraren 3.4 (`python3 tools/backtest.py`). Rådata: `data/processed/backtest.json`.
+Körd 2026-12-19 med planeraren 4.1 (`python3 tools/backtest.py`). Rådata: `data/processed/backtest.json`.
 
 ## 1. Sanna prognoser (sparade före deadline)
 
 Inga sparade prognoser med utfall ännu.
+
+### FPL Cats egen prediction record (privat jämförelse)
+
+Ur FPL Cats `/record`: deras prognos frystes strax före deadline, med FPL:s ep_next från samma tid. Alla spelare med utfall, även de som fick 0 minuter. Lägre MSE/MAE är bättre.
+
+| Omgång | Spelare | FPL Cat MAE | FPL ep_next MAE | FPL Cat MSE | FPL ep_next MSE | FPL Cat ρ | FPL ep_next ρ |
+|---|---|---|---|---|---|---|---|
+| GW6 | 667 | 1.07 | 1.17 | 4.19 | 5.57 | 0.73 | 0.71 |
+| GW7 | 667 | 1.10 | 1.28 | 3.83 | 6.10 | 0.72 | 0.65 |
+| GW8 | 668 | 1.12 | 1.30 | 4.05 | 6.08 | 0.73 | 0.69 |
+| GW9 | 669 | 1.02 | 1.01 | 3.26 | 3.72 | 0.76 | 0.76 |
+| GW10 | 670 | 1.06 | 1.11 | 3.86 | 4.65 | 0.77 | 0.75 |
+| GW11 | 672 | 1.20 | 1.20 | 4.89 | 5.64 | 0.74 | 0.71 |
+| GW12 | 674 | 1.10 | 1.12 | 4.48 | 5.35 | 0.74 | 0.76 |
+| GW13 | 675 | 1.01 | 1.14 | 3.31 | 4.76 | 0.77 | 0.73 |
+| GW14 | 677 | 1.14 | 1.15 | 4.36 | 5.04 | 0.75 | 0.77 |
+| GW15 | 679 | 1.18 | 1.16 | 4.78 | 5.44 | 0.72 | 0.71 |
+
+Projections: [FPL Cat model](https://fplcat.com)
 
 ## 2. Tidigare säsonger (planerarens egen modell, omgång för omgång)
 
@@ -12,10 +31,10 @@ Prognoser från GW6, för spelare med minuter tidigare i säsongen och match i o
 
 | Säsong | Fall | MAE | RMSE | Bias | ρ | MAE form5 | ρ form5 | MAE startade | Minuter MAE |
 |---|---|---|---|---|---|---|---|---|---|
-| 2023-24 | 16225 | 1.44 | 2.44 | 0.10 | 0.61 | 1.55 | 0.56 | 2.26 | 20.9 |
-| 2024-25 | 16330 | 1.39 | 2.32 | 0.08 | 0.62 | 1.50 | 0.58 | 2.17 | 20.2 |
-| 2025-26 | 15744 | 1.55 | 2.48 | 0.07 | 0.61 | 1.69 | 0.54 | 2.33 | 20.9 |
-| 2026-27 | 2211 | 1.66 | 2.47 | 0.05 | 0.55 | 1.78 | 0.48 | 2.32 | 20.3 |
+| 2023-24 | 16225 | 1.32 | 2.37 | 0.14 | 0.70 | 1.55 | 0.56 | 2.25 | 17.2 |
+| 2024-25 | 16330 | 1.30 | 2.27 | 0.12 | 0.70 | 1.50 | 0.58 | 2.17 | 17.0 |
+| 2025-26 | 15744 | 1.45 | 2.41 | 0.11 | 0.68 | 1.69 | 0.54 | 2.33 | 17.9 |
+| 2026-27 | 2211 | 1.56 | 2.42 | 0.08 | 0.62 | 1.78 | 0.48 | 2.31 | 17.7 |
 
 *form5* = snittpoäng i lagets fem senaste omgångar, en enkel jämförelse.
 
@@ -23,10 +42,10 @@ Prognoser från GW6, för spelare med minuter tidigare i säsongen och match i o
 
 | Säsong | Start | Start, samma chans för alla | 0 minuter | 10+ | 10+, samma chans för alla |
 |---|---|---|---|---|---|
-| 2023-24 | 0.133 | 0.245 | 0.145 | 0.0256 | 0.0272 |
-| 2024-25 | 0.135 | 0.246 | 0.138 | 0.0220 | 0.0233 |
-| 2025-26 | 0.141 | 0.248 | 0.141 | 0.0277 | 0.0288 |
-| 2026-27 | 0.141 | 0.250 | 0.153 | 0.0252 | 0.0260 |
+| 2023-24 | 0.109 | 0.245 | 0.110 | 0.0255 | 0.0272 |
+| 2024-25 | 0.115 | 0.246 | 0.108 | 0.0219 | 0.0233 |
+| 2025-26 | 0.121 | 0.248 | 0.110 | 0.0276 | 0.0288 |
+| 2026-27 | 0.124 | 0.250 | 0.126 | 0.0251 | 0.0260 |
 
 ### Golv och tak (P10–P90)
 
@@ -34,46 +53,46 @@ Poäng är heltal, så andelen under P10 och över P90 blir under 10 % även nä
 
 | Säsong | Under P10 (väntat) | Över P90 (väntat) | Inom | Prognos 10+ | Utfall 10+ |
 |---|---|---|---|---|---|
-| 2023-24 | 2.3 % (1.6 %) | 8.5 % (6.8 %) | 89.3 % | 1.95 % | 2.80 % |
-| 2024-25 | 2.1 % (1.5 %) | 8.4 % (6.7 %) | 89.5 % | 1.81 % | 2.39 % |
-| 2025-26 | 2.1 % (1.5 %) | 8.9 % (7.0 %) | 88.9 % | 2.19 % | 2.97 % |
-| 2026-27 | 3.2 % (1.8 %) | 9.3 % (6.8 %) | 87.5 % | 2.41 % | 2.67 % |
+| 2023-24 | 1.9 % (1.6 %) | 7.7 % (5.8 %) | 90.4 % | 1.96 % | 2.80 % |
+| 2024-25 | 1.7 % (1.6 %) | 7.7 % (5.8 %) | 90.5 % | 1.82 % | 2.39 % |
+| 2025-26 | 1.7 % (1.6 %) | 8.1 % (6.2 %) | 90.2 % | 2.18 % | 2.97 % |
+| 2026-27 | 3.3 % (1.9 %) | 8.8 % (6.2 %) | 87.9 % | 2.38 % | 2.67 % |
 
 ### Per position (MAE / bias / ρ)
 
 | Säsong | MV | FÖR | MIT | ANF |
 |---|---|---|---|---|
-| 2023-24 | 1.54 / 0.07 / 0.62 | 1.49 / -0.02 / 0.51 | 1.35 / 0.16 / 0.66 | 1.53 / 0.19 / 0.67 |
-| 2024-25 | 1.39 / 0.09 / 0.68 | 1.40 / -0.02 / 0.56 | 1.32 / 0.14 / 0.64 | 1.64 / 0.21 / 0.67 |
-| 2025-26 | 1.54 / 0.07 / 0.65 | 1.72 / -0.03 / 0.54 | 1.43 / 0.10 / 0.64 | 1.54 / 0.26 / 0.66 |
-| 2026-27 | 1.90 / 0.25 / 0.43 | 1.78 / -0.05 / 0.53 | 1.53 / 0.06 / 0.53 | 1.67 / 0.22 / 0.64 |
+| 2023-24 | 1.45 / 0.08 / 0.67 | 1.37 / 0.05 / 0.60 | 1.25 / 0.18 / 0.74 | 1.40 / 0.22 / 0.76 |
+| 2024-25 | 1.33 / 0.08 / 0.71 | 1.31 / 0.03 / 0.62 | 1.23 / 0.15 / 0.72 | 1.51 / 0.28 / 0.76 |
+| 2025-26 | 1.49 / 0.07 / 0.66 | 1.62 / 0.02 / 0.61 | 1.31 / 0.15 / 0.73 | 1.48 / 0.24 / 0.72 |
+| 2026-27 | 1.83 / 0.24 / 0.47 | 1.67 / -0.01 / 0.60 | 1.45 / 0.08 / 0.60 | 1.55 / 0.29 / 0.72 |
 
 ### Per prisklass (MAE / bias / ρ)
 
 | Säsong | < £5,0 | £5,0–7,4 | £7,5–9,9 | £10,0+ |
 |---|---|---|---|---|
-| 2023-24 | 1.16 / 0.01 / 0.58 | 1.77 / 0.20 / 0.57 | 3.03 / 0.74 / 0.40 | 3.71 / 1.08 / 0.41 |
-| 2024-25 | 1.10 / 0.00 / 0.59 | 1.67 / 0.16 / 0.57 | 2.99 / 0.61 / 0.35 | 3.69 / 0.58 / 0.49 |
-| 2025-26 | 1.31 / 0.00 / 0.60 | 1.70 / 0.11 / 0.56 | 2.85 / 0.60 / 0.31 | 2.73 / 0.50 / 0.58 |
-| 2026-27 | 1.42 / 0.01 / 0.57 | 1.74 / 0.08 / 0.51 | 2.95 / 0.02 / 0.22 | 3.42 / 0.04 / 0.42 |
+| 2023-24 | 1.07 / 0.05 / 0.65 | 1.63 / 0.23 / 0.67 | 2.85 / 0.67 / 0.50 | 3.40 / 0.99 / 0.54 |
+| 2024-25 | 1.02 / 0.05 / 0.65 | 1.55 / 0.19 / 0.66 | 2.88 / 0.48 / 0.40 | 3.46 / 0.59 / 0.58 |
+| 2025-26 | 1.22 / 0.05 / 0.66 | 1.59 / 0.14 / 0.64 | 2.73 / 0.52 / 0.41 | 2.52 / 0.49 / 0.63 |
+| 2026-27 | 1.32 / 0.04 / 0.64 | 1.65 / 0.10 / 0.58 | 2.68 / 0.21 / 0.32 | 3.32 / -0.07 / 0.44 |
 
 ### Kaptensval (snittpoäng för kaptenen, utan dubbling, bland de 20 mest valda)
 
 | Säsong | Omgångar | Egen modell | form5 | Mest vald | Bästa i efterhand |
 |---|---|---|---|---|---|
-| 2023-24 | 33 | 7.06 | 5.27 | 5.88 | 15.55 |
-| 2024-25 | 33 | 8.55 | 7.06 | 7.06 | 14.85 |
-| 2025-26 | 33 | 6.06 | 4.06 | 5.45 | 13.67 |
-| 2026-27 | 5 | 7.40 | 6.40 | 6.20 | 13.40 |
+| 2023-24 | 33 | 7.21 | 5.27 | 5.88 | 15.55 |
+| 2024-25 | 33 | 9.27 | 7.06 | 7.06 | 14.85 |
+| 2025-26 | 33 | 5.88 | 4.06 | 5.45 | 13.67 |
+| 2026-27 | 5 | 5.80 | 6.40 | 6.20 | 13.40 |
 
 ### Före (inställningarna när körningen startade) och efter godkända ändringar
 
 | Säsong | MAE före | MAE efter | ρ före | ρ efter | Brier 10+ före | Brier 10+ efter | 10+ prognos före | 10+ prognos efter | 10+ utfall |
 |---|---|---|---|---|---|---|---|---|---|
-| 2023-24 | 1.436 | 1.436 | 0.613 | 0.613 | 0.02561 | 0.02561 | 1.95 % | 1.95 % | 2.80 % |
-| 2024-25 | 1.388 | 1.388 | 0.624 | 0.624 | 0.02199 | 0.02199 | 1.81 % | 1.81 % | 2.39 % |
-| 2025-26 | 1.552 | 1.552 | 0.605 | 0.605 | 0.02767 | 0.02767 | 2.19 % | 2.19 % | 2.97 % |
-| 2026-27 | 1.655 | 1.655 | 0.546 | 0.546 | 0.02518 | 0.02518 | 2.41 % | 2.41 % | 2.67 % |
+| 2023-24 | 1.326 | 1.321 | 0.695 | 0.697 | 0.02549 | 0.02548 | 1.96 % | 1.96 % | 2.80 % |
+| 2024-25 | 1.301 | 1.297 | 0.693 | 0.695 | 0.02189 | 0.02189 | 1.82 % | 1.82 % | 2.39 % |
+| 2025-26 | 1.452 | 1.450 | 0.678 | 0.679 | 0.02756 | 0.02755 | 2.19 % | 2.18 % | 2.97 % |
+| 2026-27 | 1.557 | 1.559 | 0.618 | 0.617 | 0.02509 | 0.02509 | 2.38 % | 2.38 % | 2.67 % |
 
 ## 3. Viktprov
 
@@ -81,12 +100,12 @@ Vald på 2023-24 och 2024-25, prövad på 2025-26. Byte bara om felet (MSE) på 
 
 | Vikt | Nu | Bäst på träning | MSE validering nu | MSE validering ny | Vinst | Beslut |
 |---|---|---|---|---|---|---|
-| SUB_MINUTES | 22.0 | 22.0 | 6.1338 | 6.1338 | +0.00 % | behåll |
-| START_RECENT_W | 0.75 | 0.75 | 6.1338 | 6.1338 | +0.00 % | behåll |
-| XG_SHARE | 0.85 | 0.7 | 6.1338 | 6.136 | -0.03 % | behåll |
-| XA_SHARE | 0.85 | 0.7 | 6.1338 | 6.1322 | +0.03 % | behåll |
-| TEAM_XG_W | 0.65 | 0.65 | 6.1338 | 6.1338 | +0.00 % | behåll |
-| PRIOR_SCALE | 0.75 | 1.0 | 6.1338 | 6.1256 | +0.13 % | behåll |
+| SUB_MINUTES | 22.0 | 22.0 | 5.857 | 5.857 | +0.00 % | behåll |
+| START_RECENT_W | 0.75 | 0.5 | 5.857 | 5.8239 | +0.56 % | byt |
+| XG_SHARE | 0.85 | 0.85 | 5.857 | 5.857 | +0.00 % | behåll |
+| XA_SHARE | 0.85 | 0.7 | 5.857 | 5.8566 | +0.01 % | behåll |
+| TEAM_XG_W | 0.65 | 0.65 | 5.857 | 5.857 | +0.00 % | behåll |
+| PRIOR_SCALE | 0.75 | 1.0 | 5.857 | 5.8506 | +0.11 % | behåll |
 
 ### FPL:s svårighet mot egen lagstyrka
 
@@ -94,10 +113,10 @@ SquadPilot skriver i sitt repo att FPL:s egen svårighet (1–5) slog deras egna
 
 | | MSE träning | MSE 2025-26 | ρ 2025-26 | Kapten 2025-26 |
 |---|---|---|---|---|
-| Egen lagstyrka | 5.6725 | 6.1338 | 0.6051 | 6.06 |
-| FPL:s svårighet (lutning 0.2) | 5.6934 | 6.1299 | 0.6074 | 7.12 |
+| Egen lagstyrka | 5.3652 | 5.8239 | 0.6792 | 5.88 |
+| FPL:s svårighet (lutning 0.25) | 5.3737 | 5.8114 | 0.6815 | 6.52 |
 
-Beslut: egen lagstyrka behålls (+0.06 % på 2025-26; kravet är minst 0.5 % och bättre även på träningen).
+Beslut: egen lagstyrka behålls (+0.22 % på 2025-26; kravet är minst 0.5 % och bättre även på träningen).
 
 ### Bonus kopplad till mål, assist och nolla
 
@@ -105,23 +124,23 @@ Tidigare räknades bonus oberoende av mål. Nu kommer bonus oftare när spelaren
 
 | | Brier 10+ | Prognos 10+ | Utfall 10+ | Under P10 | Över P90 |
 |---|---|---|---|---|---|
-| Oberoende bonus (2025-26) | 0.02786 | 1.59 % | 2.97 % | 2.3 % | 9.4 % |
-| Kopplad bonus (2025-26) | 0.02767 | 2.19 % | 2.97 % | 2.1 % | 9.0 % |
+| Oberoende bonus (2025-26) | 0.02777 | 1.59 % | 2.97 % | 1.9 % | 8.5 % |
+| Kopplad bonus (2025-26) | 0.02756 | 2.18 % | 2.97 % | 1.7 % | 8.1 % |
 
-Beslut: används (+0.69 %).
+Beslut: används (+0.76 %).
 
 ### Spridning mellan matcher (MATCH_K)
 
 | MATCH_K | Brier 10+ (träning) | Prognos 10+ | Utfall 10+ |
 |---|---|---|---|
-| 0.0 | 0.02380 | 1.88 % | 2.59 % |
-| 8.0 | 0.02379 | 1.92 % | 2.59 % |
-| 4.0 | 0.02378 | 1.95 % | 2.59 % |
-| 3.0 | 0.02377 | 1.96 % | 2.59 % |
-| 2.0 | 0.02376 | 1.99 % | 2.59 % |
-| 1.5 | 0.02375 | 2.02 % | 2.59 % |
+| 0.0 | 0.02368 | 1.89 % | 2.59 % |
+| 8.0 | 0.02366 | 1.92 % | 2.59 % |
+| 4.0 | 0.02365 | 1.95 % | 2.59 % |
+| 3.0 | 0.02365 | 1.97 % | 2.59 % |
+| 2.0 | 0.02364 | 1.99 % | 2.59 % |
+| 1.5 | 0.02363 | 2.02 % | 2.59 % |
 
-Validering 2025-26: 0.02767 → 0.02765 (+0.07 %). Beslut: behålls (0.0).
+Validering 2025-26: 0.02755 → 0.02753 (+0.08 %). Beslut: behålls (0.0).
 
 Uppmätta minuter per inhopp (2023-24, 2024-25, 2025-26, 2026-27): **18.2** (planeraren antog 22).
 
@@ -139,10 +158,23 @@ BPS ändrades inför 2026-27. Ny tabell anpassad på GW1–10 (1199 fall), pröv
 
 Beslut: gammal tabell behålls (den nya var inte bättre på GW11+)
 
+## 5. Varje del för sig (4.1)
+
+Samma omgångar, spelare (även de som fick 0 minuter) och regler i alla rader. FPL:s läge före varje deadline kommer från fplcache (senaste kopian före deadline, högst 3 dygn gammal): status, chance_of_playing, skadenyheten, lagstyrka och ep_next. MSE, lägre är bättre. Validering: 2025-26.
+
+| Steg | MSE 2023-24 | MSE 2024-25 | MSE 2025-26 | MSE 2026-27 | ρ 2025-26 | 0 min Brier 2025-26 | Minuter MAE 2025-26 |
+|---|---|---|---|---|---|---|---|
+| 4.0: inga nyheter, ingen lagnormering | 5.942 | 5.405 | 6.134 | 6.099 | 0.605 | 0.1410 | 20.9 |
+| + nyheter före deadline | 5.711 | 5.218 | 5.895 | 5.849 | 0.677 | 0.1162 | 18.1 |
+| + FPL:s lagstyrka | 5.706 | 5.217 | 5.892 | 5.842 | 0.677 | 0.1162 | 18.1 |
+| + lagnormerad startchans (FPL Forecast) | 5.638 | 5.151 | 5.829 | 5.807 | 0.680 | 0.1113 | 17.2 |
+| + ep_next (EP_BLEND), som live | 5.621 | 5.164 | 5.857 | 5.857 | 0.678 | 0.1113 | 17.2 |
+| FPL:s ep_next ensam (jämförelse) | 6.948 | 6.471 | 7.280 | 7.825 | 0.604 | – | – |
+
+
 ## Vad som inte fanns historiskt
 
-- Skadenyheter, status och chance_of_playing. Modellen ser bara att en spelare slutat starta. Det gör att Brier för 0 minuter och felet för dyra spelare blir sämre än i verklig användning.
-- FPL:s ep_next före deadline. vaastavs xP-kolumn sparas efter omgången och läcker facit, så FPL jämförs bara i del 1.
-- FPL-Core-Insights (straffordning), Understat, förra säsongen per spelare, cup- och Europamatcher och FPL:s lagstyrka.
+- Utan fplcache-kopior: skadenyheter, status, chance_of_playing, ep_next och FPL:s lagstyrka (då räknas alla som tillgängliga). Med kopiorna (del 3 och del 2 från 4.1) finns de, som de såg ut före deadline.
+- FPL-Core-Insights (straffordning), Understat, förra säsongen per spelare och cup- och Europamatcher.
 - Poängreglerna är dagens, men defensiva bidrag räknas bara från 2025-26 (då de infördes).
 - 2026-27 pågår. BPS ändrades, så bonus i den säsongen jämförs mot en tabell från äldre säsonger.

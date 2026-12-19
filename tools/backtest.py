@@ -28,13 +28,14 @@ och att jämförelsen med FPL bara kan göras i prov 1.
 Viktprov: vikterna väljs på 2023-24 och 2024-25 och prövas på 2025-26. Ett nytt värde föreslås bara om
 felet (MSE) på 2025-26 blir minst 0,5 % lägre. 2026-27 (pågående) rapporteras separat.
 """
-import contextlib, csv, importlib.util, io, json, math, os, re, sys, time, types
+import contextlib, csv, importlib.util, io, json, math, os, re, sys, time, types, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import kalibrera as K  # noqa: E402  (hämtning och cache av vaastav)
+import fplcache as FC  # noqa: E402  (FPL:s läge före deadline, valfritt)
 
 spec = importlib.util.spec_from_file_location("planer", os.path.join(ROOT, "fpl_planer.py"))
 m = importlib.util.module_from_spec(spec)
@@ -136,6 +137,7 @@ class Season:
             except (KeyError, ValueError):
                 pass
         self.gws = sorted(self.stats)
+        self.news = FC.load_season(name)   # {omgång: FPL före deadline} om tools/fplcache.py har hämtat det
 
     def team_fx_count(self, gw):
         c = {}
@@ -146,11 +148,25 @@ class Season:
         return c
 
 
+# Vad backtesten tar från FPL:s läge före deadline (fplcache). Tomt = som 4.0 (inga nyheter, ingen lagstyrka).
+#   "nyheter":   status, chance_of_playing och skadenyheten -> planerarens availability()
+#   "ep":        FPL:s ep_next vägs in med EP_BLEND, som live
+#   "lagstyrka": FPL:s lagstyrka som utgångsläge (strength_prior), som live
+NEWS = {"nyheter", "lagstyrka", "ep"}   # som live; tom mängd = som backtesten i 4.0
+TEAM_NORM = m.TEAM_NORM   # startchanserna i varje lag villkoras på exakt 1 målvakt och 10 utespelare (m.fixed_places)
+
+
 def build_D(S, g):
     """Planerarens datastruktur inför omgång g, byggd bara av omgångar före g."""
     D = types.SimpleNamespace()
     D.S = scoring_for(S.name)
-    D.teams = {t: {"id": t} for t in S.teams}          # ingen FPL-lagstyrka historiskt: utgångsläge = snittet
+    snap = S.news.get(g) if NEWS else None
+    D.snap = snap
+    D.teams = {t: {"id": t} for t in S.teams}          # utan fplcache: ingen FPL-lagstyrka, utgångsläge = snittet
+    if snap and "lagstyrka" in NEWS:
+        for t in S.teams:
+            D.teams[t].update(snap["teams"].get(str(t), {}))
+    D.deadlines = {g: datetime.fromisoformat(snap["deadline"])} if snap else {}
     done = [gw for gw in S.gws if gw < g]
     D.live_all = {gw: S.stats[gw] for gw in done}
     D.live_gws = done[-m.LIVE_GWS:]
@@ -174,6 +190,12 @@ def build_D(S, g):
                     tot[k] += s[k]
         p = {"id": el, "element_type": mt["pos"], "team": mt["team"][g], "now_cost": mt["value"][g],
              "status": "a", "penalties_order": None, "ep_next": 0.0, "web_name": mt["name"]}
+        e = snap["elements"].get(str(el)) if snap else None
+        if e and e.get("team") == mt["team"][g]:        # samma spelare och lag som i FPL före deadline
+            p["ep_next"] = m.f(e.get("ep_next"))
+            if "nyheter" in NEWS:
+                p.update(status=e.get("status") or "a", chance_of_playing_next_round=e.get("chance_of_playing_next_round"),
+                         news=e.get("news") or "")
         p.update(tot)
         D.players[el] = p
         D.pos[el], D.club[el], D.cost[el] = mt["pos"], mt["team"][g], mt["value"][g]
@@ -194,6 +216,10 @@ def predict(S, g, dist=False):
     with contextlib.redirect_stdout(io.StringIO()):
         m.team_ratings(D)
         m.player_features(D)
+    avail = {i: (m.availability(D, p, g, 0) if "nyheter" in NEWS and D.snap else 1.0) for i, p in D.players.items()}
+    if TEAM_NORM:                     # som live (m.TEAM_NORM): en omgång i taget, så startchansen kan ändras direkt
+        for i, v in m.team_starts(D, {i: a for i, a in avail.items() if D.fix[D.club[i]][g]}).items():
+            D.feat[i]["pstart"] = v
     out = {}
     for i, p in D.players.items():
         if p["minutes"] <= 0:
@@ -210,8 +236,15 @@ def predict(S, g, dist=False):
             if ps1 is None:
                 P = m.fixture_params(D, i, o, h, df)
                 ps1, psub = P["ps"], P["psub"]
-        r = {"xp": xp, "em": det["_em"], "ps": ps1, "p0": 1 - (ps1 + (1 - ps1) * psub), "n": len(fx),
-             "pos": D.pos[i], "cost": D.cost[i]}
+        a = avail[i]
+        xp *= a
+        if dist and a < 1.0:              # spelar inte alls med chansen 1 - a
+            d = {k: v * a for k, v in d.items()}
+            d[0] = d.get(0, 0.0) + 1 - a
+        if "ep" in NEWS and D.snap:
+            xp = (1 - m.EP_BLEND) * xp + m.EP_BLEND * p["ep_next"]
+        r = {"xp": xp, "em": det["_em"] * a, "ps": ps1 * a, "p0": 1 - a * (ps1 + (1 - ps1) * psub), "n": len(fx),
+             "pos": D.pos[i], "cost": D.cost[i], "fpl": p["ep_next"] if D.snap else None}
         if dist:
             q = m.dist_summary(d)
             r.update({"p10": q["p10"], "p90": q["p90"], "p10plus": q["p10plus"],
@@ -530,6 +563,58 @@ def bps_current(stats):
 # ======================================================================= sanna prognoser
 
 
+FC_REC = os.path.join(ROOT, "data", "raw", "fplcat_record")
+
+
+def fplcat_record(gw=None):
+    """FPL Cats prediction record (/record): deras prognos som den frystes före deadline, FPL:s ep_next vid samma tid
+    och utfallet. Utan gw: listan med betygsatta omgångar. En betygsatt omgång ändras inte, så den sparas för gott.
+    Kräver nyckel (FPLCAT_API_KEY). Returnerar {spelare: rad} eller None."""
+    key = m.fplcat_key()
+    if not key:
+        return None
+    os.makedirs(FC_REC, exist_ok=True)
+    fp = os.path.join(FC_REC, f"gw{gw}.json" if gw else "lista.json")
+    if gw and os.path.exists(fp):
+        with open(fp, encoding="utf-8") as fh:
+            return {int(k): v for k, v in json.load(fh).items()}
+    url = "https://fplcat.com/api/v1/partner/record" + (f"?gw={gw}" if gw else "")
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}", "User-Agent": m.UA})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            d = json.loads(r.read().decode("utf-8"))
+    except Exception as e:  # noqa: BLE001
+        if not (isinstance(e, urllib.error.HTTPError) and e.code == 404):
+            print(f"  ! FPL Cat record{f' GW{gw}' if gw else ''}: {e}")
+        return None
+    if not gw:
+        return {g["gameweek"]: g for g in d.get("gameweeks", [])}
+    rows = {int(p["id"]): {k: p.get(k) for k in ("xp", "fpl_ep_next", "minutes", "points", "expected_minutes", "p_haul")}
+            for p in d.get("players", []) if p.get("id") is not None}
+    with open(fp, "w", encoding="utf-8") as fh:
+        json.dump(rows, fh)
+    time.sleep(1)
+    return rows
+
+
+def fplcat_track():
+    """FPL Cat mot FPL:s ep_next, omgång för omgång, alla spelare med utfall (även 0 minuter)."""
+    lst = fplcat_record()
+    if not lst:
+        return None
+    out = []
+    for gw in sorted(lst):
+        rec = fplcat_record(gw) or {}
+        rows = [r for r in rec.values() if r.get("points") is not None and r.get("xp") is not None
+                and r.get("fpl_ep_next") is not None]
+        if not rows:
+            continue
+        fc = [{"xp": r["xp"], "act": r["points"]} for r in rows]
+        ep = [{"xp": r["fpl_ep_next"], "act": r["points"]} for r in rows]
+        out.append({"gw": gw, "n": len(rows), "fpl_cat": dict(metrics(fc), mse=mse(fc)), "fpl_ep_next": dict(metrics(ep), mse=mse(ep))})
+    return out
+
+
 def saved_forecasts():
     """Sparade prognoser (före deadline) mot utfallet i event/{gw}/live."""
     res = []
@@ -560,7 +645,11 @@ def saved_forecasts():
         if len(played) < 100:
             continue
         row = {"gw": gw, "version": h.get("version"), "taken_at": h.get("taken_at"), "n": len(played), "kallor": {}}
-        for k, lab in (("ours", "egen"), ("fpl_ep", "fpl_ep_next"), ("blend", "blandning"), ("squadpilot", "squadpilot")):
+        fc_rec = fplcat_record(gw)
+        if fc_rec and not h.get("fplcat"):   # äldre filer: FPL Cats egen prognos före deadline, ur deras record
+            h["fplcat"] = {str(i): r["xp"] for i, r in fc_rec.items() if r.get("xp") is not None}
+        for k, lab in (("ours", "egen"), ("fpl_ep", "fpl_ep_next"), ("blend", "blandning"), ("squadpilot", "squadpilot"),
+                       ("fplcat", "fpl_cat")):
             pr = {int(i): v for i, v in (h.get(k) or {}).items()}
             if not pr:
                 row["kallor"][lab] = None
@@ -597,18 +686,31 @@ def write_md(R):
          "## 1. Sanna prognoser (sparade före deadline)", ""]
     if R["sanna"]:
         L += ["Spelare som spelade minst 1 minut. MAE = snittfel i poäng, ρ = rangkorrelation.", "",
-              "| Omgång | Version | Spelare | Egen MAE | FPL ep_next MAE | Blandning MAE | SquadPilot | Egen ρ | FPL ρ |", "|---|---|---|---|---|---|---|---|---|"]
+              "| Omgång | Version | Spelare | Egen MAE | FPL ep_next MAE | FPL Cat MAE | Blandning MAE | SquadPilot | Egen ρ | FPL ρ | FPL Cat ρ |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in R["sanna"]:
             k = r["kallor"]
             g = lambda s, f: fmt((k.get(s) or {}).get(f))
             L.append(f"| GW{r['gw']} | {r['version']} | {r['n']} | {g('egen', 'mae')} | {g('fpl_ep_next', 'mae')} | "
-                     f"{g('blandning', 'mae')} | {'saknas' if not k.get('squadpilot') else g('squadpilot', 'mae')} | "
-                     f"{g('egen', 'rho')} | {g('fpl_ep_next', 'rho')} |")
+                     f"{g('fpl_cat', 'mae')} | {g('blandning', 'mae')} | {'saknas' if not k.get('squadpilot') else g('squadpilot', 'mae')} | "
+                     f"{g('egen', 'rho')} | {g('fpl_ep_next', 'rho')} | {g('fpl_cat', 'rho')} |")
         L += ["", f"Bara {len(R['sanna'])} omgång(ar) med utfall: för lite för att dra slutsatser om vilken källa som är bäst. "
               "Från 3.4 sparas även startchans, chans till 0 minuter, förväntade minuter, P10, P90 och chans till 10+, "
               "så att Brier-poäng och täckning kan mätas på sanna prognoser framöver.", ""]
     else:
         L += ["Inga sparade prognoser med utfall ännu.", ""]
+    T = R.get("fplcat_track")
+    if T:
+        L += ["### FPL Cats egen prediction record (privat jämförelse)", "",
+              "Ur FPL Cats `/record`: deras prognos frystes strax före deadline, med FPL:s ep_next från samma tid. Alla spelare "
+              "med utfall, även de som fick 0 minuter. Lägre MSE/MAE är bättre.", "",
+              "| Omgång | Spelare | FPL Cat MAE | FPL ep_next MAE | FPL Cat MSE | FPL ep_next MSE | FPL Cat ρ | FPL ep_next ρ |",
+              "|---|---|---|---|---|---|---|---|"]
+        for x in T:
+            a, b = x["fpl_cat"], x["fpl_ep_next"]
+            L.append(f"| GW{x['gw']} | {x['n']} | {fmt(a['mae'])} | {fmt(b['mae'])} | {fmt(a['mse'])} | {fmt(b['mse'])} | "
+                     f"{fmt(a['rho'])} | {fmt(b['rho'])} |")
+        L += ["", "Projections: [FPL Cat model](https://fplcat.com)", ""]
     L += ["## 2. Tidigare säsonger (planerarens egen modell, omgång för omgång)", "",
           f"Prognoser från GW{FIRST_TARGET}, för spelare med minuter tidigare i säsongen och match i omgången. "
           "Inga skadenyheter fanns historiskt: alla räknas som tillgängliga.", "",
@@ -706,15 +808,68 @@ def write_md(R):
             L.append(f"| {w} | {fmt(v['gammal'], 5)} | {fmt(v['ny'], 5)} |")
         L.append("")
         L.append(f"Beslut: {R.get('bps_beslut', '')}")
+    A = R.get("ablation")
+    if A:
+        ss = [s for s in A["steg"][0]["sasonger"]]
+        L += ["", "## 5. Varje del för sig (4.1)", "",
+              "Samma omgångar, spelare (även de som fick 0 minuter) och regler i alla rader. FPL:s läge före varje deadline "
+              "kommer från fplcache (senaste kopian före deadline, högst 3 dygn gammal): status, chance_of_playing, "
+              f"skadenyheten, lagstyrka och ep_next. MSE, lägre är bättre. Validering: {VALID}.", "",
+              "| Steg | " + " | ".join(f"MSE {s}" for s in ss) + f" | ρ {VALID} | 0 min Brier {VALID} | Minuter MAE {VALID} |",
+              "|---|" + "---|" * (len(ss) + 3)]
+        for r in A["steg"]:
+            v = r["sasonger"].get(VALID, {})
+            L.append(f"| {r['namn']} | " + " | ".join(fmt(r["sasonger"].get(s, {}).get("mse"), 3) for s in ss) +
+                     f" | {fmt(v.get('rho'), 3)} | {fmt(v.get('brier_0min'), 4)} | {fmt(v.get('minuter_mae'), 1)} |")
+        if A["fpl_ep_next"]:
+            L.append("| FPL:s ep_next ensam (jämförelse) | " + " | ".join(fmt(A["fpl_ep_next"].get(s, {}).get("mse"), 3) for s in ss)
+                     + f" | {fmt(A['fpl_ep_next'].get(VALID, {}).get('rho'), 3)} | – | – |")
+        L.append("")
     L += ["", "## Vad som inte fanns historiskt", "",
-          "- Skadenyheter, status och chance_of_playing. Modellen ser bara att en spelare slutat starta. "
-          "Det gör att Brier för 0 minuter och felet för dyra spelare blir sämre än i verklig användning.",
-          "- FPL:s ep_next före deadline. vaastavs xP-kolumn sparas efter omgången och läcker facit, så FPL jämförs bara i del 1.",
-          "- FPL-Core-Insights (straffordning), Understat, förra säsongen per spelare, cup- och Europamatcher och FPL:s lagstyrka.",
+          "- Utan fplcache-kopior: skadenyheter, status, chance_of_playing, ep_next och FPL:s lagstyrka (då räknas alla som "
+          "tillgängliga). Med kopiorna (del 3 och del 2 från 4.1) finns de, som de såg ut före deadline.",
+          "- FPL-Core-Insights (straffordning), Understat, förra säsongen per spelare och cup- och Europamatcher.",
           "- Poängreglerna är dagens, men defensiva bidrag räknas bara från 2025-26 (då de infördes).",
           "- 2026-27 pågår. BPS ändrades, så bonus i den säsongen jämförs mot en tabell från äldre säsonger.", ""]
     with open(OUT_MD, "w", encoding="utf-8") as fh:
         fh.write("\n".join(L))
+
+
+ABLATION = (("4.0: inga nyheter, ingen lagnormering", set(), False),
+            ("+ nyheter före deadline", {"nyheter"}, False),
+            ("+ FPL:s lagstyrka", {"nyheter", "lagstyrka"}, False),
+            ("+ lagnormerad startchans (FPL Forecast)", {"nyheter", "lagstyrka"}, True),
+            ("+ ep_next (EP_BLEND), som live", {"nyheter", "lagstyrka", "ep"}, True))
+
+
+def ablation(seasons):
+    """Varje del för sig, med samma omgångar, spelare och regler. Kräver fplcache-kopior (tools/fplcache.py)."""
+    global NEWS, TEAM_NORM
+    old = (NEWS, TEAM_NORM)
+    out = {"steg": [], "fpl_ep_next": {}}
+    try:
+        for label, news, tn in ABLATION:
+            NEWS, TEAM_NORM = set(news), tn
+            row = {"namn": label, "sasonger": {}}
+            for s, S in seasons.items():
+                if news and not S.news:
+                    continue
+                rows, _ = collect(S)
+                one = [r for r in rows if r["n"] == 1]
+                row["sasonger"][s] = dict(metrics(rows), mse=mse(rows),
+                                          brier_start=brier([(r["ps"], 1.0 if r["starts"] > 0 else 0.0) for r in one]),
+                                          brier_0min=brier([(r["p0"], 1.0 if r["mins"] == 0 else 0.0) for r in one]),
+                                          minuter_mae=sum(abs(r["em"] - r["mins"]) for r in rows) / len(rows))
+                if label.startswith("+ nyheter"):
+                    fr = [dict(r, xp=r["fpl"]) for r in rows if r.get("fpl") is not None]
+                    if fr:
+                        out["fpl_ep_next"][s] = dict(metrics(fr), mse=mse(fr))
+                print(f"  {label[:40]:40s} {s}: MSE {row['sasonger'][s]['mse']:.4f}  ρ {row['sasonger'][s]['rho']:.3f}"
+                      f"  0 min {row['sasonger'][s]['brier_0min']:.4f}")
+            out["steg"].append(row)
+    finally:
+        NEWS, TEAM_NORM = old
+    return out
 
 
 def season_summaries(seasons, label):
@@ -746,9 +901,20 @@ def main():
          "train": TRAIN, "valid": VALID, "sasonger": {}}
     print("Sanna prognoser ...")
     R["sanna"] = saved_forecasts()
+    R["fplcat_track"] = fplcat_track()
+    if R["fplcat_track"]:
+        t = R["fplcat_track"]
+        fm = sum(x["fpl_cat"]["mse"] * x["n"] for x in t) / sum(x["n"] for x in t)
+        em = sum(x["fpl_ep_next"]["mse"] * x["n"] for x in t) / sum(x["n"] for x in t)
+        print(f"  FPL Cat record GW{t[0]['gw']}-{t[-1]['gw']}: MSE FPL Cat {fm:.3f}, FPL ep_next {em:.3f}")
     for r in R["sanna"]:
         k = r["kallor"]
         print(f"  GW{r['gw']}: egen MAE {fmt((k['egen'] or {}).get('mae'))}, FPL ep_next {fmt((k['fpl_ep_next'] or {}).get('mae'))}")
+    if any(S.news for S in seasons.values()):
+        print("Varje del för sig (fplcache: FPL före deadline) ...")
+        R["ablation"] = ablation(seasons)
+    else:
+        print("  ! inga fplcache-kopior: kör python3 tools/fplcache.py för nyheter före deadline (annars som 4.0)")
     print("Backtest med nuvarande inställningar ...")
     before = season_summaries(seasons, "före")
     R["fore"] = {s: {"alla": x["alla"], "tackning": x["tackning"], "andel_10plus": x["andel_10plus"],
