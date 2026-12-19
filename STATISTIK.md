@@ -145,6 +145,11 @@ Byggs vid varje körning för spelare med minuter. Påverkar inte xP. Visas i sp
 Fönster: senaste **3 / 4 / 5 / 6** omgångar som spelarens lag spelat, **säsong**, **hemma** och **borta**
 (hemma/borta bara för omgångar med en match). Varje fönster har `omg`, `min`, totaler (`tot`) och per 90 (`p90`).
 Per 90 räknas på källans egna minuter: FPL:s minuter för FPL-fält och Core-minuterna för Core-fält.
+**Startchans per lag (4.1):** `TEAM_NORM = True`. Startchansen gånger tillgängligheten villkoras per lag och omgång så att varje lag startar exakt 1 målvakt och 10 utespelare (Poisson-binomial, `fixed_places`, metod från FPL Forecast). Spelare med 0 % tillgänglighet påverkas inte, men lämnar plats åt lagkamraterna. Tak 0,97. Godkänd i backtest: MSE −1,06 % på 2025-26.
+
+**FPL Cat (4.1):** en andra modells xP visas bredvid egen xP och vägs inte in. Den kan bara vägas in om backtesten visar minst 0,5 % lägre fel på valideringssäsongen.
+
+StrikerAPI (`st_xg`, `st_xa`, valfri) finns bara i fönstret **säsong**, per 90 på StrikerAPI:s egna minuter, och bara för de 100 bästa per fält.
 
 **Källspårning (4.1).** Filen innehåller:
 - `falt`: för varje fält källan, typen (`observerad` eller `beräknad`), täckningen i källan och hur beräknade fält räknas.

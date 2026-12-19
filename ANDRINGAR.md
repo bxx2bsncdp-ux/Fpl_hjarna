@@ -17,6 +17,31 @@ Undersökningen av källorna står i [KALLOR.md](KALLOR.md). xP-modellen är of�
 | Förbättring | **Källtabellen** visar antal spelare med data och antal fält per källa, och vilka fält som är tomma i källan. |
 | Förbättring | Understat läses före statistikdatabasen, så att dess värden kan visas separat. |
 
+## StrikerAPI (steg 2)
+
+| Typ | Ändring |
+|---|---|
+| Förbättring | **Ny valfri källa: StrikerAPI**, gratis (500 krediter per månad). Ger en **egen xG och xA** från skottpositioner, alltså en andra modell vid sidan av Opta (FPL och FPL-Core-Insights). Säsongssumma för de 100 bästa per fält. Lagras som `st_xg` och `st_xa` och blandas aldrig ihop med FPL- eller Core-xG. |
+| Förbättring | Nyckeln läses bara från miljövariabeln `STRIKER_API_KEY` eller den lokala filen `.striker_nyckel` (i `.gitignore`). I GitHub: hemligheten `STRIKER_API_KEY`. Den skrivs aldrig i koden, inställningarna, databasen eller på sidan. |
+| Förbättring | Högst 2 anrop (10 krediter) per spelad omgång, sparat i `data/raw/striker_{säsong}_GW{n}.json`. Kvarvarande krediter visas i källtabellen och varnas om under 25. |
+| Förbättring | Fel hanteras som för Understat: ingen nyckel, nekad nyckel (401/403), slut på krediter (402) eller nere ger "Saknas" med orsak och senaste lyckade datum. En äldre kopia används aldrig. Körningen fortsätter alltid. |
+| Förbättring | Spelardetaljen visar xG och xA från StrikerAPI (märkt "Striker") bredvid FPL, Core och Understat. |
+| Begränsning | Påverkar **inte** xP. Den gratis historiken (två säsonger) räcker inte ännu för backtesten, som bygger på vaastav. Se nästa steg. |
+
+## FPL Forecast, fplcache och FPL Cat (steg 3)
+
+| Typ | Ändring |
+|---|---|
+| Förbättring | **Lagnormerad startchans** (metoden från FPL Forecast, MIT): startchansen gånger tillgängligheten villkoras per lag och omgång på exakt 1 målvakt och 10 utespelare (`fixed_places`, `team_starts`, `TEAM_NORM`). Backtest: MSE −1,18 / −1,26 / −1,06 / −0,60 % på 2023-24, 2024-25, 2025-26 (validering) och 2026-27. Brier för start och för 0 minuter och felet i minuter blir lägre alla säsonger. MAE blir något högre (+0,02), men regeln gäller MSE. Lagens startsumma live: 10,0–11,0 mot tidigare 8,2–10,8 |
+| Förbättring | **Backtesten ser FPL:s läge före deadline** (fplcache, `tools/fplcache.py`): status, chance_of_playing, skadenyhet, lagstyrka och ep_next, som de såg ut i den sista kopian före varje deadline. 4.0 räknade alla som tillgängliga. Med nyheterna: MSE −3,9 % och ρ 0,61 → 0,68 på 2025-26, Brier för 0 minuter 0,141 → 0,116. Det är inte en modelländring: planeraren gör redan så live, nu mäts det |
+| Förbättring | Backtesten har en ny del 3, **varje del för sig**: 4.0, + nyheter, + lagstyrka, + lagnormering, + ep_next, på samma omgångar och spelare (även 0 minuter). FPL:s ep_next ensam som jämförelse (MSE 7,28 mot vår 5,83 på 2025-26) |
+| Begränsning | **EP_BLEND** (15 % av FPL:s ep_next) kunde för första gången prövas. Träningssäsongerna väljer 7,5 %, men det sänker valideringsfelet bara 0,38 %, under gränsen 0,5 %. Vikten behålls och står kvar som antagande |
+| Förbättring | **FPL Cat** som andra modell: xP, minuter, startchans och P10–P90 för 6 omgångar. Visas i spelardetaljen och som "Din trupp: egen modell mot FPL Cat" i Analys, och sparas i prognosfilen för att mätas mot utfallet. Vägs inte in i egen xP. Hämtas bara från Python, cache 15 minuter, nyckeln i `FPLCAT_API_KEY`. Källhänvisningen "Projections: FPL Cat model" med länk står överallt där siffrorna visas (villkor 1) |
+| Förbättring | Backtesten läser FPL Cats prediction record: FPL Cat mot FPL:s ep_next per omgång, och FPL Cat i jämförelsen av sanna prognoser |
+| Begränsning | På GW6–10 2026-27 (samma 2211 rader) har FPL Cat lägre fel än vår backtestmodell: MSE 5,73 mot 5,86, en 50/50-blandning 5,70. En blandning kan inte prövas enligt regeln, eftersom valideringssäsongen 2025-26 saknar FPL Cat-data. Den prövas när fler omgångar finns sparade |
+| Fel | `tools/fplcache.py`: säsongsmappen skapades inte om deadlines redan fanns sparade (hittat av testet) |
+| Fel | FPL Cat: en sparad kopia för fel omgång visades som "Gammal kopia" fast den inte användes. Nu "Saknas" (hittat av testet) |
+
 # Ändringar från 3.1 till 4.0
 
 Varje punkt är märkt med en av tre typer:

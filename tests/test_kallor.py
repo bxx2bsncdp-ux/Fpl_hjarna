@@ -170,3 +170,127 @@ class SourceStats(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def striker_D():
+    D = types.SimpleNamespace(use_st=True, last_done=16)
+    D.deadlines = {1: datetime(2026, 8, 15, tzinfo=timezone.utc)}
+    D.players = {1: {"first_name": "Erling", "second_name": "Haaland", "web_name": "Haaland"},
+                 2: {"first_name": "Bukayo", "second_name": "Saka", "web_name": "Saka"},
+                 3: {"first_name": "Ben", "second_name": "White", "web_name": "White"},
+                 4: {"first_name": "Ben", "second_name": "White", "web_name": "B.White"},
+                 5: {"first_name": "Phil", "second_name": "Foden", "web_name": "Foden"}}
+    D.club = {1: 13, 2: 1, 3: 1, 4: 7, 5: 13}
+    return D
+
+
+LEADERS = {"xg": [{"player_id": 10, "name": "Erling Haaland", "team": "MNC", "games": 16, "minutes": 1400, "value": 9.99},
+                  {"player_id": 11, "name": "Bukayo Saka", "team": "ARS", "games": 15, "minutes": 1200, "value": 4.1},
+                  {"player_id": 12, "name": "Ben White", "team": "ZZZ", "games": 10, "minutes": 800, "value": 1.0}],
+           "xa": [{"player_id": 13, "name": "Phil Foden", "team": "MNC", "games": 14, "minutes": 1100, "value": 3.2},
+                  {"player_id": 11, "name": "Bukayo Saka", "team": "ARS", "games": 15, "minutes": 1200, "value": 3.9}]}
+
+
+class StrikerApi(unittest.TestCase):
+    """StrikerAPI: valfri, nyckeln aldrig i koden, ingen gammal kopia som aktuell och hellre ingen koppling än fel spelare."""
+
+    def run_load(self, files=None, key="", down=False, calls=None):
+        D = striker_D()
+        old_env = {k: os.environ.pop(k, None) for k in ("FPL_MOCK", "STRIKER_API_KEY")}
+        if key:
+            os.environ["STRIKER_API_KEY"] = key
+        real, real_file = urllib.request.urlopen, m.ST_KEY_FILE
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                m.CACHE, m.ST_KEY_FILE = tmp, os.path.join(tmp, ".striker_nyckel")
+                for name, body in (files or {}).items():
+                    with open(os.path.join(tmp, name), "w") as fh:
+                        json.dump(body, fh)
+
+                def fake(req, *a, **k):
+                    if calls is not None:
+                        calls.append(req)
+                    if down:
+                        raise OSError("nere")
+                    st = json.loads(req.data.decode())["stat"]
+
+                    class R:
+                        headers = {"X-Credits-Remaining": "480"}
+
+                        def read(self):
+                            return json.dumps({"data": {"leaders": LEADERS[st]}}).encode()
+
+                        def __enter__(self):
+                            return self
+
+                        def __exit__(self, *a):
+                            return False
+                    return R()
+                urllib.request.urlopen = fake
+                m.SOURCES.clear()
+                m.load_striker(D)
+        finally:
+            urllib.request.urlopen, m.ST_KEY_FILE = real, real_file
+            os.environ.pop("STRIKER_API_KEY", None)
+            for k, v in old_env.items():
+                if v is not None:
+                    os.environ[k] = v
+        return D
+
+    def test_match_learns_team_codes_and_skips_ambiguous(self):
+        D = striker_D()
+        out = m.striker_match(D, LEADERS)
+        self.assertEqual(out[1]["xg"], 9.99)              # MNC lärs in som FPL-lag 13
+        self.assertIsNone(out[1]["xa"])                   # utanför topp 100 i xA: saknas, inte 0
+        self.assertEqual(out[2]["xa"], 3.9)
+        self.assertEqual(out[5]["xa"], 3.2)
+        self.assertNotIn(3, out)                          # två Ben White och okänt lag: ingen koppling
+        self.assertNotIn(4, out)
+        self.assertTrue(any("Ben White" in u for u in D.st_unmatched))
+
+    def test_no_key_is_error_not_crash(self):
+        calls = []
+        D = self.run_load(calls=calls)
+        self.assertEqual(calls, [])
+        self.assertFalse(D.st_ok)
+        self.assertEqual(m.src_status("StrikerAPI"), "fel")
+        self.assertIn("ingen nyckel", m.SOURCES["StrikerAPI"]["note"])
+
+    def test_off_by_default(self):
+        D = striker_D()
+        D.use_st = False
+        m.SOURCES.clear()
+        m.load_striker(D)
+        self.assertEqual(m.src_status("StrikerAPI"), "av")
+
+    def test_old_copy_not_used_when_down(self):
+        D = self.run_load(files={"striker_2026_GW14.json": dict(LEADERS, season=2026, gw=14)}, key="k", down=True)
+        self.assertEqual(D.st, {})
+        self.assertTrue(D.st_last)
+        self.assertEqual(m.src_status("StrikerAPI"), "fel")
+        self.assertIn("senast lyckad", m.SOURCES["StrikerAPI"]["note"])
+
+    def test_fetch_and_cache_this_round(self):
+        calls = []
+        D = self.run_load(key="hemlig-nyckel", calls=calls)
+        self.assertEqual(len(calls), 2)                   # xG och xA: 2 anrop
+        self.assertEqual(calls[0].get_header("X-api-key"), "hemlig-nyckel")
+        self.assertTrue(D.st_ok)
+        self.assertEqual(D.st_credits, 480)
+        calls2 = []
+        D2 = self.run_load(files={"striker_2026_GW16.json": dict(LEADERS, season=2026, gw=16)}, key="k", calls=calls2)
+        self.assertEqual(calls2, [])                      # samma omgång: inga nya krediter
+        self.assertTrue(D2.st_ok)
+
+    def test_stats_db_keeps_striker_separate(self):
+        D = stats_D()
+        D.st_ok, D.st = True, {1: {"minutes": 900.0, "xg": 3.0, "xa": None}}
+        with tempfile.TemporaryDirectory() as tmp:
+            m.STAT_FILE = os.path.join(tmp, "statistik.json")
+            m.build_stats(D)
+        w = D.stats[1]["säsong"]
+        self.assertEqual(w["tot"]["st_xg"], 3.0)
+        self.assertEqual(w["p90"]["st_xg"], 0.3)
+        self.assertNotIn("st_xa", w["tot"])
+        self.assertNotEqual(w["tot"]["st_xg"], w["tot"].get("xg"))   # ingen sammanslagning med Core-xG
+        self.assertEqual(m.field_info(D)["st_xg"]["kalla"], "StrikerAPI")

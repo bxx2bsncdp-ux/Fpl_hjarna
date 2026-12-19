@@ -51,6 +51,23 @@ FPL visar inte byten före deadline, så planeraren känner inte till dem på n�
 
 I GitHub installeras också **pulp** och **open-fpl-solver** (Apache-2.0, låst version). De är valfria: saknas de används planerarens egen snabbsökning.
 
+### StrikerAPI-nyckel (valfri)
+
+1. Skapa ett gratiskonto på strikerapi.com och kopiera nyckeln. Ingen kortuppgift behövs.
+2. **a-Shell:** spara nyckeln i filen `.striker_nyckel` i samma mapp som `fpl_planer.py` (en rad, inget annat). Filen committas aldrig.
+3. **GitHub:** lägg nyckeln som hemligheten `STRIKER_API_KEY` under Settings → Secrets and variables → Actions.
+
+Utan nyckel hoppas källan över och sidan visar "Saknas: ingen nyckel".
+
+### FPL Cat-nyckel (valfri)
+
+Utan nyckel hämtas FPL Cats gratisversion (bara nästa omgång). Med en Pro-nyckel: 6 omgångar och deras prediction record.
+
+1. **GitHub:** lägg nyckeln som hemligheten `FPLCAT_API_KEY` (Settings → Secrets and variables → Actions).
+2. **a-Shell / dator:** skriv `FPLCAT_API_KEY=...` i filen `.env.local` bredvid `fpl_planer.py`. Filen committas aldrig.
+
+Sidan på GitHub Pages är publik. FPL Cats villkor kräver då texten "Projections: FPL Cat model" med en vanlig länk till fplcat.com där siffrorna visas. Den finns i källtabellen, i spelardetaljen, i Analys och i sidfoten, och ska stå kvar om sidan görs om.
+
 ## Inställningar (`fpl_installningar.json`)
 
 | Nyckel | Betydelse |
@@ -64,6 +81,8 @@ I GitHub installeras också **pulp** och **open-fpl-solver** (Apache-2.0, låst 
 | `fria_byten`, `fria_byten_gw` | Fria byten och omgången det gäller (`null` = beräknat från historiken) |
 | `gjorda_byten` | Byten du gjort i appen inför nästa deadline |
 | `understat` | `true`/`false`: Understat som extra xG-källa |
+| `fplcat` | `true`/`false`: FPL Cat som andra modell (visas bredvid egen xP) |
+| `striker` | `true`/`false`: StrikerAPI som valfri xG-källa. Kräver en gratisnyckel, se nedan |
 | `squadpilot` | `true` fungerar bara lokalt i a-Shell (stängs av i GitHub, se Datakällor) |
 | `vikter` | Vikter för BPS i bonusen, spelarens xGC i nollchansen och Understat i mål-takten |
 | `urls` | Adresserna till alla källor |
@@ -88,6 +107,9 @@ Alla källor är gratis och nås från GitHub Actions. Fallerar en valfri källa
 | FPL:s API | Spelare, priser, skador, matcher, poängregler, chipfönster, ditt lag, ligan, poäng per omgång | `bootstrap-static` och `fixtures` högst en gång i timmen. Avslutade omgångar sparas för gott |
 | [FPL-Core-Insights](https://github.com/olbauday/FPL-Core-Insights) | Cup- och Europamatcher (rotationsrisk), straffar, avslut, målvakter, statistikdatabasen | Per omgång |
 | [Understat](https://understat.com) | xG och npxG (50 % i mål-takten), xGChain och xGBuildup | Högst en gång per omgång. Det finns inget officiellt API. Spelarna kopplas via namn och lag |
+| [StrikerAPI](https://strikerapi.com) (valfri, gratisnyckel) | En andra xG-modell: egen xG och xA för de 100 bästa, bara visning (påverkar inte xP) | Högst en gång per spelad omgång, 10 av 500 gratis krediter i månaden |
+| [FPL Cat](https://fplcat.com) (valfri nyckel) | En andra modell: xP, minuter och startchans för 6 omgångar, visas bredvid (vägs inte in). Projections: [FPL Cat model](https://fplcat.com) | Högst var 15:e minut, bara från Python |
+| [fplcache](https://github.com/Randdalf/fplcache) (Unlicense) | Bara backtest: FPL:s läge före varje deadline | Vid backtest (`tools/fplcache.py`) |
 | [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League) (MIT) | Bara kalibrering och backtest | Vid kalibrering och backtest |
 | SquadPilot | En andra modell, matchodds | **Bara lokalt.** Repot saknar licens, så siffrorna får inte publiceras. Stängs av automatiskt i GitHub |
 

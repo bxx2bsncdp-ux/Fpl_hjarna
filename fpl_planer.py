@@ -342,6 +342,8 @@ def load_cfg():
     c.setdefault("gjorda_byten_tid", None) # när de angavs (gäller fram till nästa deadline)
     c.setdefault("understat", True)      # Understat: xGChain och xGBuildup (skrapas, hämtas högst en gång per omgång)
     c.setdefault("squadpilot", False)    # SquadPilot saknar licens: används bara om du slår på det själv
+    c.setdefault("striker", False)
+    c.setdefault("fplcat", True)         # FPL Cat: nyckel i FPLCAT_API_KEY eller .env.local, annars gratisversionen (1 omgång)       # StrikerAPI: egen xG/xA, kräver gratisnyckel (STRIKER_API_KEY eller .striker_nyckel)
     if os.environ.get("FPL_TEAM_ID"):
         c["team_id"] = parse_team_id(os.environ["FPL_TEAM_ID"]) or c.get("team_id")
     if os.environ.get("FPL_LEAGUE_ID", "").isdigit():
@@ -1246,6 +1248,259 @@ def load_understat(D):
     print(f"  Understat: {len(D.us)} spelare kopplade, {len(unmatched)} utan träff (se data/raw/understat_omatchade.txt)")
 
 
+# ======================================================================= StrikerAPI (valfri, gratisnyckel)
+
+ST_URL = "https://mcp.strikerapi.com/v1/{call}"
+ST_KEY_FILE = os.path.join(HERE, ".striker_nyckel")     # lokal fil med nyckeln (står i .gitignore), annars miljövariabeln
+ST_STATS = ("xg", "xa")        # get_leaders: StrikerAPI:s egen xG och xA, säsong, topp 100 per fält (API:ts gräns)
+ST_MIN_CREDITS = 25            # hämta inte om färre krediter än så finns kvar (gratis: 500 per månad)
+
+
+def striker_key():
+    """Nyckeln från STRIKER_API_KEY eller filen .striker_nyckel. Skrivs aldrig i koden, inställningarna eller på sidan."""
+    k = os.environ.get("STRIKER_API_KEY", "").strip()
+    if not k and os.path.isfile(ST_KEY_FILE):
+        try:
+            with open(ST_KEY_FILE, encoding="utf-8") as fh:
+                k = fh.read().strip()
+        except OSError:
+            k = ""
+    return k
+
+
+def _st_call(call, params, key):
+    """Ett anrop till StrikerAPI. Returnerar (data, krediter kvar) eller kastar ett fel."""
+    body = json.dumps(dict(params, league="soccer")).encode("utf-8")
+    req = urllib.request.Request(ST_URL.format(call=call), data=body, method="POST",
+                                 headers={"Content-Type": "application/json", "x-api-key": key, "User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        left = r.headers.get("X-Credits-Remaining")
+        d = json.loads(r.read().decode("utf-8"))
+    return d.get("data", d), (int(left) if left and str(left).isdigit() else None)
+
+
+def load_striker(D):
+    """StrikerAPI (strikerapi.com): egen xG och xA per spelare för säsongen, från skottpositioner. Valfri och gratis
+    (500 krediter per månad). Hämtas högst en gång per spelad omgång (2 anrop à 5 krediter) och sparas i data/raw.
+    Bara de 100 bästa per fält finns (API:ts gräns): övriga spelare saknar värde, de har inte 0.
+    En äldre kopia används aldrig som aktuell. Påverkar inte xP (inte prövat i backtest)."""
+    D.st, D.st_ok, D.st_last, D.st_credits = {}, False, None, None
+    if not getattr(D, "use_st", False) or os.environ.get("FPL_MOCK"):
+        src_log("StrikerAPI", "av", note="avstängt i inställningarna" if not getattr(D, "use_st", False) else "testläge")
+        return
+    key = striker_key()
+    first = D.deadlines.get(1)
+    if not first:
+        return
+    season = first.year
+    os.makedirs(CACHE, exist_ok=True)
+    fp = os.path.join(CACHE, f"striker_{season}_GW{D.last_done}.json")
+    old = sorted((x for x in os.listdir(CACHE) if re.fullmatch(rf"striker_{season}_GW\d+\.json", x)),
+                 key=lambda x: os.path.getmtime(os.path.join(CACHE, x)))
+    if old:
+        D.st_last = datetime.fromtimestamp(os.path.getmtime(os.path.join(CACHE, old[-1])), timezone.utc).isoformat(timespec="minutes")
+    data = None
+    if os.path.exists(fp) and os.path.getsize(fp) > 0:
+        try:
+            with open(fp, encoding="utf-8") as fh:
+                data = json.load(fh)
+            src_log("StrikerAPI", "cache", os.path.getmtime(fp))
+        except ValueError:
+            data = None
+    if data is None:
+        last = f"senast lyckad {D.st_last[:10]}" if D.st_last else "aldrig hämtad"
+        if not key:
+            src_log("StrikerAPI", "fel", note=f"ingen nyckel (STRIKER_API_KEY eller .striker_nyckel), {last}")
+            return
+        print("Hämtar StrikerAPI (xG och xA) ...")
+        data = {"season": season, "gw": D.last_done}
+        try:
+            for st in ST_STATS:
+                d, left = _st_call("get_leaders", {"stat": st, "season": season, "stage": "league", "min_games": 1, "limit": 100}, key)
+                D.st_credits = left if left is not None else D.st_credits
+                data[st] = d.get("leaders") or []
+                data[st + "_label"] = d.get("label", "")
+                if left is not None and left < ST_MIN_CREDITS:
+                    print(f"  ! StrikerAPI: bara {left} krediter kvar den här månaden")
+            data["credits_left"] = D.st_credits
+            with open(fp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            D.st_last = datetime.now(timezone.utc).isoformat(timespec="minutes")
+            src_log("StrikerAPI", "ok", time.time())
+        except Exception as e:
+            note = _err_txt(e)
+            if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
+                note = f"nyckeln godtogs inte (HTTP {e.code})"
+            elif isinstance(e, urllib.error.HTTPError) and e.code == 402:
+                note = "krediterna är slut den här månaden"
+            print(f"  ! StrikerAPI svarade inte ({note}) - fortsätter utan")
+            src_log("StrikerAPI", "fel", note=f"{note}, {last}. Används inte")
+            return
+    D.st_credits = data.get("credits_left", D.st_credits)
+    D.st = striker_match(D, data)
+    D.st_ok = bool(D.st)
+    print(f"  StrikerAPI: {len(D.st)} spelare kopplade" + (f", {D.st_credits} krediter kvar" if D.st_credits is not None else ""))
+
+
+def striker_match(D, data):
+    """Kopplar StrikerAPI:s spelare till FPL:s ID via namn och lag. Lagets förkortning skiljer sig från FPL:s
+    (MNC mot MCI), så den lärs in från spelare med ett unikt namn i hela ligan. Vid flera möjliga träffar: ingen
+    koppling hellre än fel spelare."""
+    def full(i):
+        p = D.players[i]
+        return _norm(f'{p.get("first_name", "")} {p.get("second_name", "")}')
+    by_full, by_web = {}, {}
+    for i, p in D.players.items():
+        by_full.setdefault(full(i), []).append(i)
+        by_web.setdefault(_norm(p["web_name"]), []).append(i)
+    rows = {}
+    for st in ST_STATS:
+        for r in data.get(st) or []:
+            pid = str(r.get("player_id"))
+            row = rows.setdefault(pid, {"name": r.get("name", ""), "team": r.get("team", ""), "minutes": f(r.get("minutes")),
+                                        "games": f(r.get("games"))})
+            row[st] = f(r.get("value"))
+            row["minutes"] = max(row["minutes"], f(r.get("minutes")))
+    votes = {}                                       # StrikerAPI-lag -> FPL-lag, från unika namn
+    for r in rows.values():
+        hit = by_full.get(_norm(r["name"]), [])
+        if len(hit) == 1:
+            votes.setdefault(r["team"], {}).setdefault(D.club[hit[0]], 0)
+            votes[r["team"]][D.club[hit[0]]] += 1
+    team_map = {t: max(v, key=v.get) for t, v in votes.items()}
+    out, unmatched = {}, []
+    for pid, r in rows.items():
+        t = team_map.get(r["team"])
+        n = _norm(r["name"])
+        toks = n.split()
+        cands = [i for i in D.players if t is None or D.club[i] == t]
+        tiers = ([i for i in cands if full(i) == n], [i for i in cands if _norm(D.players[i]["web_name"]) == n],
+                 [i for i in cands if toks and full(i).split()[-1:] == toks[-1:] and full(i).split()[:1] == toks[:1]],
+                 [i for i in cands if toks and t is not None and (full(i).split()[-1:] == toks[-1:]
+                                                                   or _norm(D.players[i]["web_name"]).split()[-1:] == toks[-1:])])
+        hit = None
+        for tier in tiers:
+            if len(tier) == 1:
+                hit = tier[0]
+                break
+            if len(tier) > 1:
+                break
+        if hit is None or hit in out:
+            unmatched.append(f'{r["name"]} ({r["team"]})')
+            continue
+        out[hit] = {"st_id": pid, "minutes": r["minutes"], "games": r["games"],
+                    "xg": r.get("xg"), "xa": r.get("xa")}      # None = utanför topp 100 för fältet
+    D.st_unmatched = unmatched
+    return out
+
+
+# ----------------------------------------------------------------------- FPL Cat (fplcat.com)
+FC_URL = "https://fplcat.com/api/v1/partner/projections"     # med nyckel: 6 omgångar
+FC_FREE = "https://fplcat.com/api/v1/projections"            # utan nyckel: nästa omgång
+FC_MIN_AGE = 15 * 60      # villkor 3: hämta högst var 5:e-15:e minut och visa vår kopia. Vi väntar 15 min
+FC_CREDIT = 'Projections: <a href="https://fplcat.com">FPL Cat model</a>'   # villkor 1: krävs där siffrorna publiceras
+
+
+def fplcat_key():
+    """FPLCAT_API_KEY från miljön (GitHub-hemlighet) eller .env.local bredvid skriptet. Skrivs aldrig på sidan."""
+    k = os.environ.get("FPLCAT_API_KEY", "").strip()
+    fp = os.path.join(HERE, ".env.local")
+    if not k and os.path.isfile(fp):
+        try:
+            with open(fp, encoding="utf-8") as fh:
+                for line in fh:
+                    name, _, val = line.strip().partition("=")
+                    if name.strip() == "FPLCAT_API_KEY":
+                        k = val.strip().strip('"').strip("'")
+        except OSError:
+            k = ""
+    return k
+
+
+def _fc_parse(d, keyed):
+    """{spelare: {omgång: {...}}} ur API-svaret. Null betyder okänt, inte 0 (dokumentationen)."""
+    out = {}
+    for p in d.get("players") or []:
+        try:
+            i = int(p["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        gws = p.get("gameweeks") if keyed else [dict(p, gameweek=d.get("gameweek"))]
+        for g in gws or []:
+            if g.get("gameweek") is None:
+                continue
+            out.setdefault(i, {})[int(g["gameweek"])] = {
+                k: g.get(k) for k in ("xp", "expected_minutes", "play_chance", "start_chance", "p_haul", "p_blank",
+                                      "xp_q10", "xp_q90", "fixtures")}
+    return out
+
+
+def load_fplcat(D):
+    """FPL Cat-modellens prognoser (fplcat.com): xP, minuter, startchans och P10-P90 per spelare och omgång.
+    Hämtas bara här i Python (API:t tillåter inga anrop från webbläsare) och sparas i data/raw i minst 15 minuter.
+    Spelarna har FPL:s element-id. Visas bredvid vår modell och vägs INTE in i xP (inte prövat i backtest)."""
+    D.fcat, D.fcat_ok, D.fcat_meta = {}, False, {}
+    if not getattr(D, "use_fcat", True):
+        src_log("FPL Cat", "av", note="avstängt i inställningarna")
+        return
+    key = fplcat_key()
+    keyed = bool(key)
+    os.makedirs(CACHE, exist_ok=True)
+    fp = os.path.join(CACHE, "fplcat_projections.json")
+    data, ts, stale = None, None, False
+    if os.path.exists(fp):
+        try:
+            with open(fp, encoding="utf-8") as fh:
+                data = json.load(fh)
+            ts = os.path.getmtime(fp)
+        except ValueError:
+            data = None
+    fresh = data is not None and ts and time.time() - ts < FC_MIN_AGE and data.get("_keyed") == keyed
+    if os.environ.get("FPL_MOCK"):
+        if data is None:
+            src_log("FPL Cat", "av", note="testläge utan sparad kopia")
+            return
+        src_log("FPL Cat", "mock", ts)
+    elif fresh:
+        src_log("FPL Cat", "cache", ts)
+    else:
+        print("Hämtar FPL Cat ...")
+        req = urllib.request.Request(FC_URL if keyed else FC_FREE, headers=dict(
+            {"User-Agent": UA, "Accept": "application/json"}, **({"Authorization": f"Bearer {key}"} if keyed else {})))
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                new = json.loads(r.read().decode("utf-8"))
+            new["_keyed"] = keyed
+            with open(fp, "w", encoding="utf-8") as fh:
+                json.dump(new, fh)
+            data, ts = new, time.time()
+            src_log("FPL Cat", "ok", ts)
+        except Exception as e:  # noqa: BLE001 - källan får aldrig stoppa körningen
+            note = _err_txt(e)
+            if isinstance(e, urllib.error.HTTPError):
+                note = {401: "nyckeln saknas eller är okänd (HTTP 401)", 403: "nyckeln är spärrad eller Pro har gått ut (HTTP 403)",
+                        429: "över dagens gräns (HTTP 429)", 503: "tillfälligt fel hos FPL Cat (HTTP 503)"}.get(e.code, note)
+            print(f"  ! FPL Cat svarade inte ({note}) - fortsätter utan")
+            first = min((g for v in _fc_parse(data, data.get("_keyed", keyed)).values() for g in v), default=None) \
+                if data is not None else None
+            if data is None or (D.gws and first != D.gws[0]):
+                src_log("FPL Cat", "fel", note=note + (f"; sparad kopia gäller GW{first}, används inte" if data else ""))
+                return
+            stale = True
+            src_log("FPL Cat", "gammal", ts, note=f"{note}; visar kopian från {sv_dag(datetime.fromtimestamp(ts, timezone.utc), True)}")
+    fc = _fc_parse(data, data.get("_keyed", keyed))
+    first = min((g for v in fc.values() for g in v), default=None)
+    if first is not None and D.gws and first != D.gws[0]:        # kopian gäller en annan omgång: används inte
+        src_log("FPL Cat", "fel", note=f"kopian gäller GW{first}, nästa omgång är GW{D.gws[0]}")
+        return
+    D.fcat = {i: v for i, v in fc.items() if i in D.players}
+    D.fcat_ok = bool(D.fcat)
+    D.fcat_meta = {"computed_at": data.get("computed_at"), "keyed": bool(data.get("_keyed")), "stale": stale,
+                   "gws": sorted({g for v in D.fcat.values() for g in v})}
+    print(f"  FPL Cat: {len(D.fcat)} spelare, GW{', GW'.join(str(g) for g in D.fcat_meta['gws'])}"
+          + ("" if D.fcat_meta["keyed"] else " (utan nyckel: bara nästa omgång)"))
+
+
 def us_rates(D, i):
     """xGChain och xGBuildup per 90 från Understat (None om data saknas eller under 90 min)."""
     u = getattr(D, "us", {}).get(i)
@@ -1562,6 +1817,7 @@ STAT_CORE = ("total_shots", "shots_on_target", "big_chances_missed", "chances_cr
 # samma namn i FPL och FPL-Core-Insights: Core-värdet får prefix så att källorna aldrig blandas ihop
 CORE_KEY = {"goals": "core_goals", "assists": "core_assists", "goals_conceded": "core_goals_conceded",
             "tackles": "core_tackles"}
+ST_STAT = {"xg": "st_xg", "xa": "st_xa"}
 US_STAT = {"xG": "us_xg", "npxG": "us_npxg", "xA": "us_xa", "shots": "us_shots", "key_passes": "us_key_passes",
            "xGChain": "us_xgchain", "xGBuildup": "us_xgbuildup"}
 # beräknade fält: (källa de räknas från, hur)
@@ -1590,6 +1846,9 @@ def field_info(D):
         out[k] = {"kalla": src, "typ": "beräknad", "hur": how}
     for k in US_STAT.values():
         out[k] = {"kalla": "Understat", "typ": "observerad", "obs": "bara säsongssumma (Understat har inte per omgång här)"}
+    for k in ST_STAT.values():
+        out[k] = {"kalla": "StrikerAPI", "typ": "observerad",
+                  "obs": "säsongssumma, egen xG-modell; bara de 100 bästa per fält (API:ts gräns), övriga saknar värde"}
     return out
 
 
@@ -1606,6 +1865,7 @@ def build_stats(D):
         {k for k in STAT_CORE if fill.get(core_field(k), 0) > 0}
     D.core_empty = sorted(k for k in STAT_CORE if k not in core_ok)
     us_ok = bool(getattr(D, "us_ok", False))
+    st_ok = bool(getattr(D, "st_ok", False))
     for i in D.players:
         t, pos = D.club[i], D.pos[i]
         gws = team_gws.get(t, [])
@@ -1658,11 +1918,22 @@ def build_stats(D):
                 w["tot"][k] = round(u.get(src, 0.0), 2)
                 if u["time"] >= 90:
                     w["p90"][k] = round(u.get(src, 0.0) * 90 / u["time"], 2)
+        sa = getattr(D, "st", {}).get(i) if st_ok else None
+        if sa and sa.get("minutes", 0) > 0:       # StrikerAPI: säsongssumma, egen modell, bara topp 100 per fält
+            w = out["säsong"]
+            w["st_min"] = int(sa["minutes"])
+            for src, k in ST_STAT.items():
+                if sa.get(src) is None:
+                    continue
+                w["tot"][k] = round(sa[src], 2)
+                if sa["minutes"] >= 90:
+                    w["p90"][k] = round(sa[src] * 90 / sa["minutes"], 2)
         D.stats[i] = out
     D.team_stats = build_team_stats(D)
     save_stat_db(D)
     core_on = bool(getattr(D, "core_ok", False) or getattr(D, "core_gw", None))
-    n_f = len(STAT_FPL) + ((len(core_ok) + len(STAT_CALC)) if core_on else 0) + (len(US_STAT) if us_ok else 0)
+    n_f = len(STAT_FPL) + ((len(core_ok) + len(STAT_CALC)) if core_on else 0) + (len(US_STAT) if us_ok else 0) \
+        + (len(ST_STAT) if st_ok else 0)
     print(f"  Statistik: {len(D.stats)} spelare, {n_f} fält med data, fönster 3/4/5/6/säsong/hemma/borta"
           + (f" (tomma i FPL-Core-Insights: {', '.join(D.core_empty)})" if D.core_empty else ""))
 
@@ -1715,12 +1986,16 @@ def save_stat_db(D):
     try:
         os.makedirs(CACHE, exist_ok=True)
         kallor = {}
-        for key in ("FPL API", "FPL-Core-Insights", "Understat"):
+        for key in ("FPL API", "FPL-Core-Insights", "Understat", "StrikerAPI"):
             r = SOURCES.get(key, {})
             kallor[key] = {"status": src_status(key), "hamtad": (datetime.fromtimestamp(r["ts"], timezone.utc).isoformat(timespec="minutes")
                                                                if r.get("ts") else None), "obs": r.get("note", "")}
         if getattr(D, "us_last", None):
             kallor["Understat"]["senast_lyckad"] = D.us_last
+        if getattr(D, "st_last", None):
+            kallor["StrikerAPI"]["senast_lyckad"] = D.st_last
+        if getattr(D, "st_credits", None) is not None:
+            kallor["StrikerAPI"]["krediter_kvar"] = D.st_credits
         with open(STAT_FILE, "w", encoding="utf-8") as fh:
             json.dump({"version": STAT_DB_VERSION, "skapad": datetime.now(timezone.utc).isoformat(timespec="minutes"),
                        "senast_spelad": getattr(D, "last_done", 0), "id": "FPL:s spelar-ID och lag-ID",
@@ -1780,12 +2055,76 @@ def rest_days(D, team):
 SUB_MINUTES = 22.0     # förväntade minuter för en inhoppare. Uppmätt 18 min per inhopp 2023-26, men 22 gav lika lågt fel i backtest (inhopp ger oftare poäng än minuterna säger)
 
 
-def fixture_params(D, i, opp, home, diff, rest=7.0):
+def fixed_places(prob, count):
+    """Startchanser villkorade på att exakt `count` av spelarna startar (Poisson-binomial, exakt).
+    Metoden kommer från FPL Forecast (github.com/zaki2993/fpl-forecast, MIT-licens, (c) 2026 zakaryae),
+    omskriven till rent Python. Oberoende chanser som summerar till 12 i ett lag med 10 platser dras ned,
+    mest för de osäkra; säkra startare (nära 1) påverkas knappt."""
+    pos = [x > 0 for x in prob]
+    npos = sum(pos)
+    if npos == 0 or npos < count:
+        return list(prob)
+    if npos == count:
+        return [1.0 if q else 0.0 for q in pos]
+    p = [min(max(x, 0.0), 0.99999) for x in prob]
+    odds = [x / (1 - x) for x in p]
+    n = len(p)
+    before = [[0.0] * (count + 1) for _ in range(n + 1)]
+    after = [[0.0] * (count + 1) for _ in range(n + 1)]
+    before[0][0] = after[n][0] = 1.0
+    for i in range(n):
+        b0, b1 = before[i], before[i + 1]
+        b1[0] = b0[0]
+        for c in range(1, count + 1):
+            b1[c] = b0[c] + odds[i] * b0[c - 1]
+        j = n - 1 - i
+        a0, a1 = after[j + 1], after[j]
+        a1[0] = a0[0]
+        for c in range(1, count + 1):
+            a1[c] = a0[c] + odds[j] * a0[c - 1]
+    denom = before[n][count]
+    if denom <= 0:
+        return list(prob)
+    out = []
+    for i in range(n):
+        t = sum(before[i][c] * after[i + 1][count - 1 - c] for c in range(count))
+        out.append(min(max(odds[i] * t / denom, 0.0), 1.0))
+    return out
+
+
+TEAM_NORM = True     # startchanserna villkoras per lag på 1 målvakt och 10 utespelare. Backtest 4.1: MSE -1,06 % på 2025-26
+
+
+def team_starts(D, avail):
+    """Startchans per spelare när varje lag startar exakt 1 målvakt och 10 utespelare.
+    avail = {spelare: chans att vara tillgänglig} för spelarna med match. Startchansen gånger tillgängligheten
+    villkoras i laget (fixed_places) och delas sedan med tillgängligheten igen, så att availability() fortfarande
+    står för skadorna. Returnerar {spelare: startchans}; spelare som inte är tillgängliga behåller sin."""
+    groups = {}
+    for i in avail:
+        if i in D.feat:
+            groups.setdefault((D.club[i], D.pos[i] == 1), []).append(i)
+    out = {}
+    for (team, gk), ids in groups.items():
+        eff = [D.feat[i]["pstart"] * avail[i] for i in ids]
+        new = fixed_places(eff, 1 if gk else 10)
+        for i, e0, e1 in zip(ids, eff, new):
+            if avail[i] > 0 and e0 > 0:
+                out[i] = clamp(e1 / avail[i], 0.0, 0.97)
+    return out
+
+
+def ps_for(D, i, gw):
+    """Spelarens startchans i omgången: lagnormerad om den finns, annars den egna."""
+    return (getattr(D, "ps_gw", None) or {}).get(gw, {}).get(i, D.feat[i]["pstart"])
+
+
+def fixture_params(D, i, opp, home, diff, rest=7.0, gw=None):
     """Modellens parametrar för en spelare i en match. Används av både xP (fixture_points) och poängfördelningen
     (fixture_dist), så att de alltid bygger på samma tal."""
     ft, pos, team = D.feat[i], D.pos[i], D.club[i]
     lam_for, lam_ag, att_mult, def_mult = fixture_lambdas(D, team, opp, home, diff)
-    ps, p60, asm, psub = ft["pstart"], ft["p60"], ft["asm"], ft["psub"]
+    ps, p60, asm, psub = (ps_for(D, i, gw) if gw else ft["pstart"]), ft["p60"], ft["asm"], ft["psub"]
     if rest <= REST_DAYS and 0.5 <= ps <= 0.9:      # tätt mellan matcherna: rotationsspelare vilas oftare
         ps *= REST_FACTOR
     on = min(asm, 90) / 90
@@ -1801,9 +2140,9 @@ def fixture_params(D, i, opp, home, diff, rest=7.0):
             "pcs": pcs, "att": att_mult, "dfm": def_mult, "bf": bf}
 
 
-def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
+def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0, gw=None):
     ft, pos, S = D.feat[i], D.pos[i], D.S
-    P = fixture_params(D, i, opp, home, diff, rest)
+    P = fixture_params(D, i, opp, home, diff, rest, gw)
     ps, p60, asm, psub, on = P["ps"], P["p60"], P["asm"], P["psub"], P["on"]
     em = ps * asm + (1 - ps) * psub * SUB_MINUTES                   # förväntade minuter
     app = ps * (p60 * S["long"] + (1 - p60) * S["short"]) + (1 - ps) * psub * S["short"]
@@ -2067,7 +2406,7 @@ def uncertainty(D):
             rs = D.rest[team][gw]
             d = {0: 1.0}
             for n, (o, h, df) in enumerate(D.fix[team][gw]):
-                P = fixture_params(D, i, o, h, df, rs[n] if n < len(rs) else 7.0)
+                P = fixture_params(D, i, o, h, df, rs[n] if n < len(rs) else 7.0, gw)
                 d = _conv(d, fixture_dist(D, i, P))
             a = availability(D, p, gw, k) * D.ban_ok.get(i, {}).get(gw, 1.0)
             d = _mix([(a, d), (1 - a, {0: 1.0})])
@@ -2187,6 +2526,11 @@ def project(D):
         if r.get("start") is not None and f(D.players[i].get("minutes")) < HIST_MIN and i in D.feat:
             D.feat[i]["pstart"] = clamp(0.5 * D.feat[i]["pstart"] + 0.5 * r["start"], 0.0, 0.97)
     D.rest = {t: rest_days(D, t) for t in D.teams}
+    D.ps_gw = {}
+    if TEAM_NORM:
+        for k, gw in enumerate(D.gws):
+            D.ps_gw[gw] = team_starts(D, {i: availability(D, p, gw, k) for i, p in D.players.items()
+                                          if i in D.feat and D.fix[D.club[i]][gw]})
     D.xp = {gw: {} for gw in D.gws}
     D.detail = {}
     D.parts = {gw: {} for gw in D.gws}        # xP uppdelat per spelare och omgång (före tillgänglighet)
@@ -2200,7 +2544,7 @@ def project(D):
             fx = D.fix[team][gw]
             det = {}
             rs = D.rest[team][gw]
-            tot = sum(fixture_points(D, i, o, h, d, det, rs[n] if n < len(rs) else 7.0) for n, (o, h, d) in enumerate(fx))
+            tot = sum(fixture_points(D, i, o, h, d, det, rs[n] if n < len(rs) else 7.0, gw) for n, (o, h, d) in enumerate(fx))
             a = availability(D, p, gw, k)
             tot *= a
             det["_avail"] = a
@@ -2216,8 +2560,9 @@ def project(D):
     D.p0 = {gw: {} for gw in D.gws}
     for i, p in D.players.items():
         ft = D.feat[i]
-        plays = ft["pstart"] + (1 - ft["pstart"]) * ft["psub"]
         for k, gw in enumerate(D.gws):
+            ps = ps_for(D, i, gw)
+            plays = ps + (1 - ps) * ft["psub"]
             if not D.fix[D.club[i]][gw]:
                 D.p0[gw][i] = 1.0
             else:
@@ -2891,7 +3236,8 @@ def expected_minutes(D, i, gw, k):
     nfx = len(D.fix[D.club[i]][gw])
     if not nfx:
         return 0.0
-    per = ft["pstart"] * ft["asm"] + (1 - ft["pstart"]) * ft["psub"] * 22.0
+    ps = ps_for(D, i, gw)
+    per = ps * ft["asm"] + (1 - ps) * ft["psub"] * 22.0
     return per * nfx * availability(D, D.players[i], gw, k) * D.ban_ok.get(i, {}).get(gw, 1.0)
 
 
@@ -3167,6 +3513,8 @@ def save_xp_history(D, plan):
         data = {"gw": gw, "taken_at": datetime.now(timezone.utc).isoformat(timespec="minutes"), "version": VERSION,
                 "ours": r2(ours), "squadpilot": r2((getattr(D, "xp_sp", {}) or {}).get(gw, {})),
                 "fpl_ep": r2({i: f(p.get("ep_next")) for i, p in D.players.items()}),
+                "fplcat": r2({i: f(v[gw].get("xp")) for i, v in (getattr(D, "fcat", {}) or {}).items()
+                              if gw in v and v[gw].get("xp") is not None}),
                 "fpl_ep_this": r2({i: f(p.get("ep_this")) for i, p in D.players.items()}),
                 "blend": r2(D.xp[gw]),
                 # för backtest (fas 4): startchans, chans till 0 minuter, förväntade minuter, golv, tak och chans till 10+
@@ -3798,7 +4146,7 @@ function openP(id){var p=PL[id];if(!p||!dlg)return;lastFocus=d.activeElement;
   '<h3>Poäng och prognos</h3>'+svgBars(p)+'<div class="note">Grå = verkliga poäng i de senaste omgångarna. Grön = xP framåt. Strecket på första stapeln = golv och tak (P10–P90): 8 av 10 utfall väntas hamna där.</div>'+
   '<h3>Per omgång</h3><div class="tblw"><table class="tbl"><tr><th>Omg.</th><th>Match</th><th class="r">xP</th><th class="r">Min</th><th class="r">Spelar ej</th></tr>'+rows+'</table></div>'+
   (wr?'<h3>Statistik</h3><div class="tblw"><table class="tbl"><tr><th>Fönster</th><th class="r">Omg.</th><th class="r">Min</th><th class="r">Poäng</th><th class="r">xG/90</th><th class="r">xA/90</th>'+(p.p<4?'<th class="r">DC/90</th>':'')+'</tr>'+wr+'</table></div><div class="note">Från FPL:s data per omgång. Hemma och borta gäller hela säsongen.</div>':'')+
-  ssTable(p)+
+  ssTable(p)+fcTable(p)+
   '</div>';
  dlg.hidden=false;root.classList.add('modal');var b=dlg.querySelector('.x');if(b)b.focus();}
 function ssTable(p){if(!p.ss||!P.sk)return '';var r='',v=function(x){return x==null?'–':(+x).toFixed(2);};
@@ -3806,7 +4154,13 @@ function ssTable(p){if(!p.ss||!P.sk)return '';var r='',v=function(x){return x==n
   r+='<tr><td>'+h(k[0])+'</td><td><span class="tag src">'+h(k[1])+(k[2]?' · ber.':'')+'</span></td><td class="r">'+v(e[1])+'</td><td class="r"><b>'+v(e[2])+'</b></td></tr>';});
  if(!r)return '';
  return '<h3>Statistik per källa <small>per 90 min</small></h3><div class="tblw"><table class="tbl"><tr><th>Fält</th><th>Källa</th><th class="r">Senaste 6</th><th class="r">Säsong</th></tr>'+r+'</table></div>'+
-  '<div class="note">Varje leverantör har sin egen xG-modell. Värdena visas sida vid sida och slås inte ihop. FPL = FPL:s officiella data, Core = FPL-Core-Insights, Understat = understat.com (bara säsong). ber. = beräknat från källans värden. Per 90 räknas på minuterna i källans egna matcher.</div>';}
+  '<div class="note">Varje leverantör har sin egen xG-modell. Värdena visas sida vid sida och slås inte ihop. FPL = FPL:s officiella data, Core = FPL-Core-Insights, Understat = understat.com, Striker = StrikerAPI (de två sista bara säsong; Striker bara för de 100 bästa). ber. = beräknat från källans värden. Per 90 räknas på minuterna i källans egna matcher.</div>';}
+function fcTable(p){if(!p.fc||!P.fccr)return '';var r='',v=function(x,d){return x==null?'–':(+x).toFixed(d);};
+ for(var k=0;k<NG;k++){var e=p.fc[k];if(!e)continue;
+  r+='<tr><td>GW'+G[k]+'</td><td class="r"><b>'+v(e[0],1)+'</b></td><td class="r">'+f1(p.x[k])+'</td><td class="r">'+(e[1]==null?'–':Math.round(e[1]))+'</td><td class="r">'+(e[2]==null?'–':Math.round(e[2]*100)+'%')+'</td><td class="r">'+(e[3]==null?'–':v(e[3],0)+'–'+v(e[4],0))+'</td></tr>';}
+ if(!r)return '';
+ return '<h3>Andra modell: FPL Cat</h3><div class="tblw"><table class="tbl"><tr><th>Omg.</th><th class="r">FPL Cat xP</th><th class="r">Egen xP</th><th class="r">Min</th><th class="r">Start</th><th class="r">P10–P90</th></tr>'+r+'</table></div>'+
+  '<div class="note">'+P.fccr+'. Prognos från en annan modell, visad bredvid vår. Den vägs inte in i egen xP. '+h(P.fcat||'')+'</div>';}
 function closeP(){if(!dlg||dlg.hidden)return;dlg.hidden=true;dlg.innerHTML='';root.classList.remove('modal');if(lastFocus&&lastFocus.focus)lastFocus.focus();}
 d.addEventListener('click',function(e){var t=e.target;
  if(dlg&&!dlg.hidden){if(t===dlg||t.closest('.x')){closeP();}return;}
@@ -4597,6 +4951,8 @@ def write_output(D, page):
 SRC_ORDER = (("FPL API", "Spelare, matcher, ditt lag, ligan, poäng per omgång"),
              ("FPL-Core-Insights", "Avslut, xG/xA, straffar, defensivt, målvakter, lagstatistik, cup- och Europamatcher"),
              ("Understat", "xG, npxG, xGChain och xGBuildup"),
+             ("StrikerAPI", "Egen xG och xA (de 100 bästa), valfri med gratisnyckel"),
+             ("FPL Cat", "Andra modell: xP, minuter och startchans för 6 omgångar (visas bredvid, vägs inte in)"),
              ("SquadPilot", "Andra modell (bara lokalt)"))
 SRC_TXT = {"ok": ("Hämtad", "t-ok"), "gammal": ("Gammal kopia", "t-warn"), "fel": ("Saknas", "t-bad"),
            "av": ("Avstängd", "t-mut"), "mock": ("Testdata", "t-mut"), None: ("Inte använd", "t-mut")}
@@ -4638,7 +4994,9 @@ def src_coverage(D):
     fpl_n = sum(1 for p in D.players.values() if f(p.get("minutes")) > 0)
     out = {"FPL API": (fpl_n, nf("FPL")),
            "FPL-Core-Insights": (len(getattr(D, "core", {})), nf("FPL-Core-Insights") if getattr(D, "core_ok", False) else 0),
-           "Understat": (len(getattr(D, "us", {})), len(US_STAT) if getattr(D, "us_ok", False) else 0)}
+           "Understat": (len(getattr(D, "us", {})), len(US_STAT) if getattr(D, "us_ok", False) else 0),
+           "StrikerAPI": (len(getattr(D, "st", {})), len(ST_STAT) if getattr(D, "st_ok", False) else 0),
+           "FPL Cat": (len(getattr(D, "fcat", {})), 4 if getattr(D, "fcat_ok", False) else 0)}
     if getattr(D, "sp", None):
         out["SquadPilot"] = (len(D.sp.get(D.gws[0], {})), None)
     return out
@@ -4653,13 +5011,20 @@ def sources_html(D):
         r = SOURCES.get(key, {})
         note = esc(r.get("note", "")) if st != "ok" else ""
         n_pl, n_f = cov.get(key, (None, None))
-        last = getattr(D, "us_last", None) if key == "Understat" else None
+        last = {"Understat": getattr(D, "us_last", None), "StrikerAPI": getattr(D, "st_last", None)}.get(key)
         when = _ts_html(r.get("ts"))
         if last and st != "ok":
             when = f"Senast lyckad {esc(sv_dag(parse_time(last), True))}"
         rows.append([f"<b>{esc(key)}</b><span class='s mut'>{esc(what)}</span>",
                      f'<span class="tag {cls}">{lbl}</span>' + (f"<span class='s mut'>{note}</span>" if note else ""),
                      (f"{n_pl}" if n_pl else "–"), (f"{n_f}" if n_f else "–"), when])
+        if key == "FPL Cat" and getattr(D, "fcat_ok", False):
+            ca = parse_time(D.fcat_meta.get("computed_at") or "")
+            rows[-1][0] += f"<span class='s mut'>{FC_CREDIT}</span>"
+            if ca:
+                rows[-1][1] += f"<span class='s mut'>modellen körd {esc(sv_dag(ca, True))}</span>"
+        if key == "StrikerAPI" and getattr(D, "st_credits", None) is not None:
+            rows[-1][1] += f"<span class='s mut'>{D.st_credits} krediter kvar den här månaden</span>"
     cal = getattr(D, "calib", None) or {}
     rows.append(["<b>Kalibrering</b><span class='s mut'>tools/kalibrera.py, vaastav-data</span>",
                  f'<span class="tag {"t-ok" if cal else "t-warn"}">{"Inläst" if cal else "Saknas"}</span>', "–", "–",
@@ -4717,10 +5082,10 @@ def em_of(D, i, gw, k):
 
 WIN_KEYS = ("3", "6", "säsong", "hemma", "borta")
 # statistik per källa i spelardetaljen: (fält, namn, källa, positioner). Värdet är per 90 minuter.
-SRC_SHORT = {"FPL": "FPL", "FPL-Core-Insights": "Core", "Understat": "Understat"}
-SS_KEYS = (("expected_goals", "xG", (1, 2, 3, 4)), ("xg", "xG", (2, 3, 4)), ("us_xg", "xG", (2, 3, 4)),
+SRC_SHORT = {"FPL": "FPL", "FPL-Core-Insights": "Core", "Understat": "Understat", "StrikerAPI": "Striker"}
+SS_KEYS = (("expected_goals", "xG", (1, 2, 3, 4)), ("xg", "xG", (2, 3, 4)), ("us_xg", "xG", (2, 3, 4)), ("st_xg", "xG", (2, 3, 4)),
            ("npxg", "npxG", (2, 3, 4)), ("us_npxg", "npxG", (2, 3, 4)),
-           ("expected_assists", "xA", (1, 2, 3, 4)), ("xa", "xA", (2, 3, 4)), ("us_xa", "xA", (2, 3, 4)),
+           ("expected_assists", "xA", (1, 2, 3, 4)), ("xa", "xA", (2, 3, 4)), ("us_xa", "xA", (2, 3, 4)), ("st_xa", "xA", (2, 3, 4)),
            ("expected_goal_involvements", "xGI", (2, 3, 4)), ("total_shots", "Skott", (2, 3, 4)),
            ("shots_on_target", "Skott på mål", (2, 3, 4)), ("xgot", "xGOT", (3, 4)),
            ("touches_opposition_box", "Touches i boxen", (2, 3, 4)), ("chances_created", "Skapade chanser", (2, 3, 4)),
@@ -4798,6 +5163,10 @@ def page_data(D, plan, bank, ft):
         ss = source_stats(D, i)
         if ss:
             row["ss"] = ss
+        fcv = getattr(D, "fcat", {}).get(i)
+        if fcv:       # FPL Cat per omgång: xP, minuter, startchans, P10, P90 (None = okänt)
+            row["fc"] = [[fcv[g].get(k) for k in ("xp", "expected_minutes", "start_chance", "xp_q10", "xp_q90")]
+                         if g in fcv else None for g in gws]
         pls.append(row)
     fx = {}
     for t in D.teams:
@@ -4812,7 +5181,19 @@ def page_data(D, plan, bank, ft):
             "tname": {t: D.teams[t]["name"] for t in D.teams}, "fx": fx, "pl": pls, "plans": plans,
             "league": D.ref["name"] if D.ref else "",
             "sk": [[n, SRC_SHORT.get(field_info(D).get(k, {}).get("kalla"), "?"),
-                    1 if field_info(D).get(k, {}).get("typ") == "beräknad" else 0] for k, n, _ in SS_KEYS]}
+                    1 if field_info(D).get(k, {}).get("typ") == "beräknad" else 0] for k, n, _ in SS_KEYS],
+            "fccr": FC_CREDIT if getattr(D, "fcat_ok", False) else "",
+            "fcat": fcat_note(D)}
+
+
+def fcat_note(D):
+    """När FPL Cat-modellen kördes, som text för sidan."""
+    m_ = getattr(D, "fcat_meta", {}) or {}
+    ca = parse_time(m_.get("computed_at") or "")
+    if not ca:
+        return ""
+    return (f"Körd {sv_dag(ca, True)}" + ("" if m_.get("keyed") else ", bara nästa omgång (ingen nyckel)")
+            + (", gammal kopia: FPL Cat svarade inte" if m_.get("stale") else "") + ".")
 
 
 def json_script(obj, id_):
@@ -5283,6 +5664,25 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                       + '<div class="note">Mål, insläppta och nollor: FPL. xG, npxG, skott, stora chanser och touches i boxen: '
                         'FPL-Core-Insights (för och emot). Saknas ett värde i en match räknas den inte in. Sorterat på xG minus xGA. '
                         'Påverkar inte xP: lagstyrkan i modellen räknas som förut.</div></div></details>')
+    fcd = getattr(D, "fcat", {}) or {}
+    if getattr(D, "fcat_ok", False):
+        fgws = [g for g in D.gws if g in (D.fcat_meta.get("gws") or [])]
+        frows = []
+        for i in sorted(D.squad, key=lambda i: (POS[i], -D.xp[D.gws[0]][i])):
+            v = fcd.get(i, {})
+            fs = [v[g]["xp"] for g in fgws if g in v and v[g].get("xp") is not None]
+            ours = sum(D.xp[g][i] for g in fgws)
+            fc_sum = sum(fs) if len(fs) == len(fgws) else None
+            g0 = v.get(D.gws[0], {})
+            frows.append([player_cell(D, i), f"{D.xp[D.gws[0]][i]:.1f}",
+                          "–" if g0.get("xp") is None else f"<b>{g0['xp']:.1f}</b>",
+                          f"{ours:.1f}", "–" if fc_sum is None else f"<b>{fc_sum:.1f}</b>",
+                          "–" if fc_sum is None else f"{fc_sum - ours:+.1f}"])
+        stat_html += ('<details><summary>Din trupp: egen modell mot FPL Cat <small>xP</small></summary><div class="in">'
+                      + table(["Spelare", f"Egen GW{D.gws[0]}", f"FPL Cat GW{D.gws[0]}", f"Egen GW{fgws[0]}–{fgws[-1]}",
+                               f"FPL Cat GW{fgws[0]}–{fgws[-1]}", "Skillnad"], frows, num=(1, 2, 3, 4, 5), cls="stick")
+                      + f'<div class="note">{FC_CREDIT}. Två modeller, två prognoser: stora skillnader är värda att titta närmare på. '
+                        f'FPL Cat vägs inte in i egen xP eller i bytesplanen (inte prövat i backtest). {esc(fcat_note(D))}</div></div></details>')
     stat_html = f'<h2 id="a-stat">Lag och spelare <small>säsong</small></h2>{stat_html}'
 
     # ---------------------------------------------------------------- ditt lag
@@ -5434,6 +5834,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             'räddningar, defensiva bidrag, bonus, kort och skador. Matchdata: <a href="https://github.com/olbauday/FPL-Core-Insights">FPL-Core-Insights</a> '
             '(cupmatcher, straffar, avslut, målvakter). '
             + ('xGChain och xGBuildup: <a href="https://understat.com">Understat</a>. ' if getattr(D, "us_ok", False) else "")
+            + (f'{FC_CREDIT} (visas bredvid egen xP, vägs inte in). ' if getattr(D, "fcat_ok", False) else "")
             + (f'Andra modell: <a href="https://github.com/baliddeki/squadpilot-models">SquadPilot-models</a> (genererad {esc(D.sp_gen)}), '
                f'väger {int(getattr(D, "sp_weight", SP_W) * 100)} % i xP, plus matchodds och startchans för nya spelare. ' if getattr(D, "sp", None) else "")
             + (f'Kalibrerad {esc(D.calib.get("created", ""))} på {D.calib.get("n_matches", 0)} matcher '
@@ -5496,6 +5897,8 @@ def source_defaults(D):
     D.sp, D.sp_odds, D.sp_eo, D.sp_priors, D.sp_gen, D.sp_eo_gen = {}, {}, {}, {}, "", ""
     D.hist_prior = {}
     D.us, D.us_ok, D.us_last = {}, False, None
+    D.st, D.st_ok, D.st_last, D.st_credits = {}, False, None, None
+    D.fcat, D.fcat_ok, D.fcat_meta = {}, False, {}
     D.ref = None
     D.glob_own = {i: f(p.get("selected_by_percent")) / 100 for i, p in D.players.items()}
 
@@ -5551,12 +5954,16 @@ def main():
         print("  ! SquadPilot används bara lokalt (a-Shell), inte i GitHub - avstängt för den här körningen")
         D.use_sp = False
     D.use_us = bool(cfg.get("understat"))
+    D.use_st = bool(cfg.get("striker"))
+    D.use_fcat = bool(cfg.get("fplcat", True))
     source_defaults(D)
     POS, CLUB = D.pos, D.club
     safe(load_cups, D)
     safe(load_core, D)
     safe(load_understat, D)
-    safe(build_stats, D)          # efter Understat: databasen visar dess värden separat
+    safe(load_striker, D)
+    safe(load_fplcat, D)
+    safe(build_stats, D)          # efter Understat och StrikerAPI: databasen visar deras värden separat
     safe(load_squadpilot, D)
     focus = focus_league(D, cfg)
     if focus and cfg.get("league_focus") != focus:   # första gången: byt till huvudligan
