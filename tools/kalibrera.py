@@ -540,6 +540,13 @@ def main():
            "holdout_loss": {"current": ld, "calibrated": lc}, "used": use,
            "bps_bonus": tab, "bps_holdout_loss": bps_hold, "sim_scale_per_season": [round(v, 2) for v in sc],
            "leakage_test": f"OK ({n} omgångar)"}
+    try:                                   # tools/backtest.py:s resultat ligger kvar
+        with open(OUT, encoding="utf-8") as fh:
+            prev = json.load(fh)
+        if isinstance(prev.get("backtest"), dict):
+            out["backtest"] = prev["backtest"]
+    except Exception:
+        pass
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2, ensure_ascii=False)

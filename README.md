@@ -47,6 +47,16 @@ Resultatet sparas i `data/processed/kalibrering.json`, som planeraren läser. Ar
 Lag-id (`team_id`), liga-id (`league`) och alla adresser (`urls`) står i `fpl_installningar.json`. Varje valfri källa som
 misslyckas ger en varning och ett tomt resultat, så sidan byggs ändå.
 
+## Backtest (`tools/backtest.py`)
+
+Kör planerarens xP-modell bakåt på tidigare säsonger och jämför med utfallet:
+
+    python3 tools/backtest.py            # mätning, viktprov, bonus- och BPS-prov (cirka 8 minuter)
+    python3 tools/backtest.py --snabb    # bara mätning med nuvarande vikter
+
+Vikter väljs på 2023-24 och 2024-25 och används bara om felet på 2025-26 blir minst 0,5 % lägre.
+Resultat: `BACKTEST.md`. Historiskt saknas skadenyheter, FPL:s ep_next före deadline och flera av planerarens källor; se BACKTEST.md.
+
 ## Tester
 
 Körs utan nätverk och utan FPL_MOCK. Testerna prövar rena funktioner och reglerna mot en kopia av FPL:s API-svar (`tests/fixtures/`):

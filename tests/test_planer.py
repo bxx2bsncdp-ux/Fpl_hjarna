@@ -253,6 +253,37 @@ class Distribution(unittest.TestCase):
             q = m.dist_summary(m.fixture_dist(D, 1, m.fixture_params(D, 1, 2, True, 3)))
             self.assertAlmostEqual(q["mean"], xp, delta=0.06, msg=f"position {pos}")
 
+    def test_mean_matches_xp_with_linked_bonus(self):
+        """Bonus kopplad till mål/assist/nolla ska ge samma snitt (xP) men tjockare tak."""
+        tab = {}
+        for pos in (1, 2, 3, 4):
+            tab[pos] = {}
+            for r in range(4):
+                for c in (0, 1):
+                    pb = min(0.9, 0.05 + 0.3 * r + (0.25 if c and pos <= 2 else 0.0))
+                    tab[pos][f"{r},{c}"] = [1 - pb, pb * 0.2, pb * 0.3, pb * 0.5]
+        old_t, old_k = m.BONUS_COND, m.MATCH_K
+        try:
+            for pos in (1, 2, 3, 4):
+                D = self.make_D(pos, psub=0.0 if pos == 1 else 0.2)
+                xp = m.fixture_points(D, 1, 2, True, 3)
+                P = m.fixture_params(D, 1, 2, True, 3)
+                m.BONUS_COND = None
+                q0 = m.dist_summary(m.fixture_dist(D, 1, P))
+                m.BONUS_COND = tab
+                D._rate_cache = {}
+                q1 = m.dist_summary(m.fixture_dist(D, 1, P))
+                self.assertAlmostEqual(q1["mean"], xp, delta=0.06, msg=f"position {pos}")
+                if pos >= 3:
+                    self.assertGreater(q1["p10plus"], q0["p10plus"])
+            m.MATCH_K = 2.0
+            D = self.make_D(4)
+            D._rate_cache = {}
+            q2 = m.dist_summary(m.fixture_dist(D, 1, m.fixture_params(D, 1, 2, True, 3)))
+            self.assertAlmostEqual(q2["mean"], m.fixture_points(D, 1, 2, True, 3), delta=0.06)
+        finally:
+            m.BONUS_COND, m.MATCH_K = old_t, old_k
+
     def test_rate_multipliers_mean_one(self):
         for k in (2, 8, 64):
             pts = m.rate_multipliers(k)

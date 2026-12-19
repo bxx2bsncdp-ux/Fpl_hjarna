@@ -158,11 +158,27 @@ Fönster: senaste **3 / 4 / 5 / 6** omgångar som spelarens lag spelat, **säson
 Varje spelare och match får en hel poängfördelning, inte bara ett snitt:
 
 - **Delar:** mål, assist, nolla, insläppta, räddningar, DC, bonus och kort. Varje del är en Poisson- eller ja/nej-fördelning med samma snitt som i xP.
+- **Bonus hänger ihop med mål, assist och nolla (3.4):** sannolikheten för 0/1/2/3 bonus beror på position, antal mål+assist (0–3) och om nollan hölls, enligt en tabell från vaastav (matcher med 60+ min). Tabellen skalas så att snittet blir modellens bonus. Godkänd i backtesten (se BACKTEST.md).
 - **Speltid:** fyra scenarier blandas: spelar inte, hoppar in (22 min), startar men under 60 min, startar 60+. Frånvaro (skada, avstängning) läggs till som 0 poäng.
 - **Osäker takt:** spelare med lite underlag får bredare fördelning. Antalet förväntade händelser (xG + xA per 90 × antal 90-minuterspass) styr hur säker takten är (gammafördelning, 7 punkter).
 - **Ut:** P10 (golv), median, P90 (tak), chans till 10+ och chans till 2+, per omgång och för hela horisonten.
 - **Etiketter:** Säker (2+ minst 85 %), Tak (10+ minst 6 %), Säker + tak (båda), Chansning (2+ under 75 % men 10+ minst 4 %). Gränserna är beskrivande, inte kalibrerade.
-- **Begränsning:** delarna antas oberoende inom en match. FPL:s ep_next och SquadPilot blandas in i xP men inte i fördelningen. Spridningen (varians/xP 2,35) ligger under övre gränsen 3,44 från kalibreringen. Om P10/P90 träffar rätt prövas i fas 4.
+- **Begränsning:** utom bonus antas delarna oberoende inom en match. Backtesten visar att chansen till 10+ fortfarande underskattas något (cirka 2,2 % mot 3,0 % i utfallet 2025-26). FPL:s ep_next och SquadPilot blandas in i xP men inte i fördelningen. Spridningen (varians/xP 2,35) ligger under övre gränsen 3,44 från kalibreringen. Om P10/P90 träffar rätt prövas i fas 4.
+
+## Backtest (`tools/backtest.py`, ny i 3.4)
+
+Planerarens egen modell körs omgång för omgång på 2023-24 till 2026-27 (vaastav), med bara data från före varje omgång.
+Resultat i `BACKTEST.md` och `data/processed/backtest.json`. Godkända ändringar sparas under `backtest` i `kalibrering.json`.
+
+| Mått | Fält i utfallet |
+|---|---|
+| MAE, RMSE, bias, rangkorrelation | `total_points` |
+| Brier start / 0 minuter, fel i minuter | `starts`, `minutes` |
+| Täckning P10–P90, Brier 10+ | `total_points` |
+| Kaptensval bland de 20 mest valda | `selected`, `total_points` |
+| BPS-tabell 2026-27 | `bps`, `bonus`, `minutes` från FPL:s `event/{gw}/live` |
+
+Sparade prognoser (`data/processed/prognoser/xp_gw*.json`) innehåller från 3.4 även `pstart`, `p0`, `em` och `unc` (P10, median, P90, 10+), så att samma mått kan räknas på sanna prognoser.
 
 ## Hämtas men används inte i dag
 
