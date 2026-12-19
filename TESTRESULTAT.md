@@ -1,0 +1,75 @@
+# Testresultat 3.6
+
+Körda 2026-12-19 på sparad data (`data/raw/`, `data/raw/vaastav/`), med Python 3.13 och 3.9.
+"Utan nät" betyder att all trafik spärrades med en proxy som inte svarar.
+
+## Enhetstester
+
+    python3 -m unittest discover -s tests -v
+
+| Python | Tester | Resultat |
+|---|---|---|
+| 3.13 | 48 | OK (0,1 s) |
+| 3.9 | 48 | OK (0,1 s) |
+
+Testerna täcker:
+- säljpris, fria byten (även Wildcard och Free Hit), minuspoäng, chipfönster, budget och klubbgräns
+- laglig elva, exakta automatiska byten (7 fall), vicekaptenens täckning, värdet av sparade byten
+- poängregler per position mot en kopia av FPL:s `game_config`
+- gula kort på lagets ligamatcher
+- att poängfördelningens snitt stämmer med xP för alla positioner, och med kopplad bonus
+- statistikfönstren
+- datakällornas status, att JSON i sidan inte kan bryta HTML
+- att sidans JavaScript ger exakt samma lag-xP som Python
+
+## Planeraren
+
+| Körning | Tid | Resultat |
+|---|---|---|
+| `FPL_MOCK=data/raw python3 fpl_planer.py snabb` | 8 s | Klar. GW17: Evanilson → Calvert-Lewin, kapten Haaland, vice Calvert-Lewin. Bench Boost GW21 |
+| Samma, utan nät | 7 s | Samma plan |
+| Utan nät och utan FPL_MOCK (cachen som reserv) | 12 s (var 52 s före rättningen) | Samma plan. Sidan visar "FPL API: gammal kopia (inget nät)" på Översikt och i tabellen över datakällor |
+| Python 3.9 (FPL_MOCK) | 8 s | Klar, samma plan |
+| GitHub-läge (`CI=true`) | 8 s | `site/index.html` 410 kB, varav 173 kB spelardata |
+| GitHub Actions, commit 17a0888 | 1 min 35 s | Lyckades, sidan publicerad |
+
+Ligan ÅsaFPL i simuleringen: vinstchans 2,5 %, topp 3 12 %, trolig slutplats 9 (8 av 10 mellan 3 och 12).
+
+## Kalibrering och backtest (utan nät, sparade säsonger)
+
+| Körning | Tid | Resultat |
+|---|---|---|
+| `tools/kalibrera.py` | 11 s | 1 240 matcher, 30 886 spelarmatcher. `kalibrering.json` oförändrad (samma resultat som den sparade) |
+| `tools/backtest.py --snabb` | 74 s | Exakt samma siffror som i BACKTEST.md |
+
+| Säsong | Fall | MAE egen | MAE form | Rang egen | Brier start | Under P10 (väntat) | Över P90 (väntat) |
+|---|---|---|---|---|---|---|---|
+| 2023-24 | 16 225 | 1,436 | 1,552 | 0,613 | 0,133 | 2,3 % (1,6) | 8,5 % (6,8) |
+| 2024-25 | 16 330 | 1,388 | 1,503 | 0,624 | 0,135 | 2,1 % (1,5) | 8,4 % (6,7) |
+| 2025-26 (validering) | 15 744 | 1,552 | 1,688 | 0,605 | 0,141 | 2,1 % (1,5) | 8,9 % (7,0) |
+| 2026-27 (GW1-10) | 2 211 | 1,655 | 1,782 | 0,546 | 0,141 | 3,2 % (1,8) | 9,3 % (6,8) |
+
+## Sidan i webbläsare (Chromium, Playwright)
+
+Testat i 390 och 320 px, med mobilläge och pekskärm.
+
+| Kontroll | 390 px | 320 px |
+|---|---|---|
+| Laddning (processorn nedsatt 4×) | 0,3–0,8 s | – |
+| Laddning (normal) | – | 0,07 s |
+| Sidledsspill i någon flik | nej | nej |
+| JavaScript-fel | inga | inga |
+| Spelardetalj öppnas och stängs | ja | ja |
+| Sälj och köp i Transfers | ja (0,2 s per omräkning) | ja |
+| Modellens förslag i Transfers | +6,1 xP, samma byte som planen | samma |
+| Sökning och jämförelse av 3 spelare med diagram | ja | ja |
+| Knappar och länkar under 44 px | inga (utom dolda radioknappar) | – |
+| Utan JavaScript | alla 5 flikar visas, Spelare som tabeller | – |
+
+Laddningstiden är mätt i en dator med nedsatt processor, inte på en riktig iPhone.
+
+## Inte testat
+
+- Understat mot riktig data. Källan har inte provkörts i den här miljön. Planeraren räknar då med 100 % FPL-xG och visar det.
+- SquadPilot, som är avstängd i GitHub och i testkörningarna.
+- open-fpl-solver lokalt. Den testas bara i GitHub Actions, där den installeras.

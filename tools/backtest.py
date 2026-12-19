@@ -4,7 +4,7 @@
 Backtest av FPL-planerarens xP-modell (bara standardbiblioteket).
 
   python3 tools/backtest.py            hela körningen: mätning, viktprov, BPS-tabell, sparade prognoser
-  python3 tools/backtest.py --snabb    bara mätning med nuvarande vikter (ingen viktsökning)
+  python3 tools/backtest.py --snabb    bara mätning med nuvarande vikter (ingen viktsökning), skrivs till backtest_snabb.json
 
 Två sorters prov:
 
@@ -814,6 +814,12 @@ def main():
             json.dump(cal, fh, indent=2, ensure_ascii=False)
         R["sparat"] = cal["backtest"]
     os.makedirs(os.path.dirname(OUT_JSON), exist_ok=True)
+    if quick:      # bara mätning: den fullständiga rapporten (med viktprov) skrivs inte över
+        out = OUT_JSON.replace(".json", "_snabb.json")
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump(R, fh, indent=1, ensure_ascii=False)
+        print(f"\nKlart på {time.time() - t0:.0f} s. {out} (BACKTEST.md oförändrad)")
+        return
     with open(OUT_JSON, "w", encoding="utf-8") as fh:
         json.dump(R, fh, indent=1, ensure_ascii=False)
     write_md(R)

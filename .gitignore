@@ -5,3 +5,4 @@ fpl_rapport.html
 __pycache__/
 *.png
 solver/
+data/processed/backtest_snabb.json

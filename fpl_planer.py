@@ -20,7 +20,7 @@ Vad som räknas fram:
   * Difs: spelare som få äger, både globalt och i din liga, och "relativa poäng"
     jämfört med motståndarna. Spelstilen Chans väger in det när den väljer byten.
 """
-import json, random, os, sys, math, html, re, time, itertools, urllib.request, urllib.error
+import json, random, os, sys, math, html, re, time, itertools, urllib.request, urllib.error, socket
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
@@ -119,6 +119,7 @@ def e_floor_div(lam, n, kmax=25):
 
 
 # ----------------------------------------------------------------------- datakällornas status (visas på sidan)
+NET = {"down": False}   # sätts när FPL inte går att nå alls (t.ex. flygplansläge)
 SOURCES = {}     # källa -> antal lyckade, sparade, gamla och misslyckade hämtningar + senaste tid
 
 
@@ -148,6 +149,17 @@ def src_status(key):
     return "fel"
 
 
+def _err_txt(e):
+    """Kort felorsak för sidan: 'inget nät', 'HTTP 503', 'tidsgräns' ..."""
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code}"
+    if NET["down"] or isinstance(e, urllib.error.URLError):
+        return "inget nät"
+    if isinstance(e, (TimeoutError, socket.timeout)):
+        return "tidsgräns"
+    return type(e).__name__
+
+
 def _src_of(name):
     return "FPL-Core-Insights" if name.startswith("core") else "SquadPilot" if name.startswith("sp_") else "Övrigt"
 
@@ -172,7 +184,7 @@ def fetch(path, permanent=False, max_age=None):
         with open(fp) as fh:
             return json.load(fh)
     last = None
-    for attempt in range(3):
+    for attempt in range(0 if NET["down"] and os.path.exists(fp) else 3):
         try:
             req = urllib.request.Request(API + path, headers={"User-Agent": UA, "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -188,14 +200,19 @@ def fetch(path, permanent=False, max_age=None):
             time.sleep(1.5 * (attempt + 1))
         except Exception as e:  # nätverksfel
             last = e
-            time.sleep(1.5 * (attempt + 1))
+            if attempt == 2 and isinstance(e, urllib.error.URLError):
+                NET["down"] = True       # inget nät: resten läses direkt från cachen utan nya försök
+            else:
+                time.sleep(1.5 * (attempt + 1))
+    if last is None and NET["down"]:
+        last = RuntimeError("inget nät")
     if os.path.exists(fp):
         print(f"  ! kunde inte hämta {path} ({last}), använder sparad kopia")
-        src_log("FPL API", "gammal", os.path.getmtime(fp), f"{path}: {type(last).__name__}")
+        src_log("FPL API", "gammal", os.path.getmtime(fp), _err_txt(last))
         with open(fp) as fh:
             return json.load(fh)
     if not (isinstance(last, urllib.error.HTTPError) and last.code == 404):
-        src_log("FPL API", "fel", note=f"{path}: {type(last).__name__}")
+        src_log("FPL API", "fel", note=f"{path}: {_err_txt(last)}")
     raise RuntimeError(f"Kunde inte hämta {path}: {last}")
 
 
@@ -766,6 +783,8 @@ def fetch_json_url(url, name):
     os.makedirs(CACHE, exist_ok=True)
     fp = os.path.join(CACHE, name)
     try:
+        if NET["down"]:
+            raise OSError("inget nät")
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=25) as r:
             data = json.loads(r.read().decode("utf-8"))
@@ -777,10 +796,10 @@ def fetch_json_url(url, name):
         try:
             with open(fp) as fh:
                 data = json.load(fh)
-            src_log(_src_of(name), "gammal", os.path.getmtime(fp), type(e).__name__)
+            src_log(_src_of(name), "gammal", os.path.getmtime(fp), _err_txt(e))
             return data
         except Exception:
-            src_log(_src_of(name), "fel", note=type(e).__name__)
+            src_log(_src_of(name), "fel", note=_err_txt(e))
             return None
 
 
@@ -884,6 +903,8 @@ def fetch_csv(url, name, permanent=False):
         with open(fp, encoding="utf-8") as fh:
             return list(csv.DictReader(io.StringIO(fh.read())))
     try:
+        if NET["down"]:
+            raise OSError("inget nät")
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=20) as r:
             text = r.read().decode("utf-8")
@@ -895,9 +916,9 @@ def fetch_csv(url, name, permanent=False):
             with open(fp, encoding="utf-8") as fh:
                 text = fh.read()
             if text:
-                src_log(_src_of(name), "gammal", os.path.getmtime(fp), type(e).__name__)
+                src_log(_src_of(name), "gammal", os.path.getmtime(fp), _err_txt(e))
         elif not (isinstance(e, urllib.error.HTTPError) and e.code == 404):   # 404 = omgången finns inte än (normalt)
-            src_log(_src_of(name), "fel", note=type(e).__name__)
+            src_log(_src_of(name), "fel", note=_err_txt(e))
     if not text:
         return None
     return list(csv.DictReader(io.StringIO(text)))

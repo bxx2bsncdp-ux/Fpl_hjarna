@@ -20,11 +20,11 @@ Vad som räknas fram:
   * Difs: spelare som få äger, både globalt och i din liga, och "relativa poäng"
     jämfört med motståndarna. Spelstilen Chans väger in det när den väljer byten.
 """
-import json, random, os, sys, math, html, re, time, itertools, urllib.request, urllib.error
+import json, random, os, sys, math, html, re, time, itertools, urllib.request, urllib.error, socket
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "3.1"
+VERSION = "3.6"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
 DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
@@ -47,16 +47,28 @@ STYLES = {"0": ("Säker", 0.0, 0.0), "1": ("Balans", 1.0, 0.3), "2": ("Chans", 2
 
 GRUND_MAX_AGE = 3600   # bootstrap-static och fixtures hämtas högst en gång i timmen
 LIVE_GWS = 10          # antal spelade omgångar som hämtas i detalj
-DECAY_PLAYER = 0.85    # vikt per omgång bakåt för spelarform/speltid
-DECAY_START = 0.85     # vikt per omgång bakåt för startchansen
-DECAY_TEAM = 0.93      # vikt per omgång bakåt för lagstyrka
-OLDER_WEIGHT = 0.35    # vikt för säsongsdata äldre än LIVE_GWS
-PRIOR_MIN = 270        # minuter "låtsasdata" mot positionssnittet (krymper små urval)
+DECAY_PLAYER = 0.85    # vikt per omgång bakåt för spelarform/speltid. Kalibrerad (tools/kalibrera.py)
+DECAY_START = 0.85     # vikt per omgång bakåt för startchansen. Kalibrerad (tools/kalibrera.py)
+DECAY_TEAM = 0.93      # vikt per omgång bakåt för lagstyrka. Kalibrerad (tools/kalibrera.py)
+OLDER_WEIGHT = 0.35    # vikt för säsongsdata äldre än LIVE_GWS. Kalibrerad (tools/kalibrera.py)
+PRIOR_MIN = 270        # minuter "låtsasdata" mot positionssnittet (krymper små urval). Kalibrerad (tools/kalibrera.py)
 SQUAD_SHAPE = {1: 2, 2: 5, 3: 5, 4: 3}
-DISCOUNT = 0.92        # framtida omgångar är osäkrare
-EP_BLEND = 0.15        # andel av FPL:s ep_next som blandas in nästa omgång
-ROLL_VALUE = 1.3       # värdet av att spara ett fritt byte
+DISCOUNT = 0.92        # framtida omgångar är osäkrare (skador, form, byten). Antagande: backtesten mäter bara nästa omgång
+EP_BLEND = 0.15        # andel av FPL:s ep_next nästa omgång: fångar skadenyheter modellen missar. Antagande: kan bara prövas på sparade prognoser (ep_next före deadline finns inte historiskt)
+# Modellvikter som backtestas i tools/backtest.py (fas 4). Ändras bara om en separat valideringssäsong blir bättre.
+PRIOR_SCALE = 0.75     # positionssnittet för ordinarie (minst 450 min) gånger detta = utgångsläge för okända spelare
+START_RECENT_W = 0.75  # startchans: vikt för senaste omgångarna (resten: hela säsongen)
+XG_SHARE = 0.85        # mål-takt: andel xG (resten: faktiska mål, fångar avslutsförmåga)
+TEAM_SOURCE = "egen"   # matchsvårighet: "egen" (lagstyrka från xG och mål) eller "fdr" (FPL:s svårighet 1-5). Backtestas
+FDR_SLOPE = 0.12       # förväntade mål ändras så här mycket per steg i FPL:s svårighet. Backtestas
+XA_SHARE = 0.85        # assist-takt: andel xA (resten: faktiska assist)
+TEAM_XG_W = 0.65       # lagstyrka: andel xG (resten: faktiska mål)
+ROLL_VALUE = 1.3       # värdet av att spara det första fria bytet (från 1 till 2). Antagande: kan inte backtestas utan
+                       # att spela om hela säsonger med byten
+ROLL_DECAY = 0.7       # varje ytterligare sparat byte är värt så här mycket av det förra (1,3 → 0,91 → 0,64 → 0,45).
+                       # Antagande: ju fler sparade, desto troligare att de inte behövs eller går förlorade
 HIT_BUFFER = 1.5       # extra marginal innan ett minuspoängsbyte föreslås
+HIT_COST = 4           # minuspoäng per extra byte (FPL-regel, inte i API:t)
 MIN_GAIN = 0.6         # minsta vinst (xP över perioden) för ett byte
 RESERVE = {"wildcard": 16.0, "freehit": 10.0, "bboost": 9.0, "3xc": 7.0}  # värde av att spara chip
 DIF_GLOBAL = 10.0      # "dif" = ägs av färre än så här många procent globalt
@@ -106,6 +118,52 @@ def e_floor_div(lam, n, kmax=25):
     return sum((k // n) * pois(lam, k) for k in range(n, kmax))
 
 
+# ----------------------------------------------------------------------- datakällornas status (visas på sidan)
+NET = {"down": False}   # sätts när FPL inte går att nå alls (t.ex. flygplansläge)
+SOURCES = {}     # källa -> antal lyckade, sparade, gamla och misslyckade hämtningar + senaste tid
+
+
+def src_log(key, kind, ts=None, note=""):
+    """kind: ok (hämtad nu), cache (färsk sparad kopia), gammal (hämtning misslyckades, äldre kopia),
+    fel (ingen data), av (avstängd), mock (testdata). ts = när datan hämtades (epoch)."""
+    r = SOURCES.setdefault(key, {"ok": 0, "cache": 0, "gammal": 0, "fel": 0, "av": 0, "mock": 0, "ts": None, "note": ""})
+    r[kind] = r.get(kind, 0) + 1
+    if ts and (r["ts"] is None or ts > r["ts"]):
+        r["ts"] = ts
+    if note:
+        r["note"] = note
+
+
+def src_status(key):
+    """Sammanfattad status för en källa: ok, gammal, fel, av, mock eller None (inte använd)."""
+    r = SOURCES.get(key)
+    if not r:
+        return None
+    for k in ("mock", "av"):
+        if r[k] and not (r["ok"] or r["cache"] or r["gammal"]):
+            return k
+    if r["gammal"]:
+        return "gammal"
+    if r["ok"] or r["cache"]:
+        return "ok"
+    return "fel"
+
+
+def _err_txt(e):
+    """Kort felorsak för sidan: 'inget nät', 'HTTP 503', 'tidsgräns' ..."""
+    if isinstance(e, urllib.error.HTTPError):
+        return f"HTTP {e.code}"
+    if NET["down"] or isinstance(e, urllib.error.URLError):
+        return "inget nät"
+    if isinstance(e, (TimeoutError, socket.timeout)):
+        return "tidsgräns"
+    return type(e).__name__
+
+
+def _src_of(name):
+    return "FPL-Core-Insights" if name.startswith("core") else "SquadPilot" if name.startswith("sp_") else "Övrigt"
+
+
 def _cache_path(path):
     name = path.strip("/").replace("/", "_").replace("?", "_").replace("=", "-").replace("&", "_")
     return os.path.join(CACHE, name + ".json")
@@ -116,21 +174,24 @@ def fetch(path, permanent=False, max_age=None):
     max_age (sekunder): cachen används om den är yngre än så."""
     mock = os.environ.get("FPL_MOCK")
     if mock:
+        src_log("FPL API", "mock", note="testdata (FPL_MOCK)")
         with open(os.path.join(mock, os.path.basename(_cache_path(path)))) as fh:
             return json.load(fh)
     os.makedirs(CACHE, exist_ok=True)
     fp = _cache_path(path)
     if os.path.exists(fp) and (permanent or (max_age and time.time() - os.path.getmtime(fp) < max_age)):
+        src_log("FPL API", "cache", None if permanent else os.path.getmtime(fp))
         with open(fp) as fh:
             return json.load(fh)
     last = None
-    for attempt in range(3):
+    for attempt in range(0 if NET["down"] and os.path.exists(fp) else 3):
         try:
             req = urllib.request.Request(API + path, headers={"User-Agent": UA, "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=30) as r:
                 data = json.loads(r.read().decode("utf-8"))
             with open(fp, "w") as fh:
                 json.dump(data, fh)
+            src_log("FPL API", "ok", time.time())
             return data
         except urllib.error.HTTPError as e:
             last = e
@@ -139,11 +200,19 @@ def fetch(path, permanent=False, max_age=None):
             time.sleep(1.5 * (attempt + 1))
         except Exception as e:  # nätverksfel
             last = e
-            time.sleep(1.5 * (attempt + 1))
+            if attempt == 2 and isinstance(e, urllib.error.URLError):
+                NET["down"] = True       # inget nät: resten läses direkt från cachen utan nya försök
+            else:
+                time.sleep(1.5 * (attempt + 1))
+    if last is None and NET["down"]:
+        last = RuntimeError("inget nät")
     if os.path.exists(fp):
         print(f"  ! kunde inte hämta {path} ({last}), använder sparad kopia")
+        src_log("FPL API", "gammal", os.path.getmtime(fp), _err_txt(last))
         with open(fp) as fh:
             return json.load(fh)
+    if not (isinstance(last, urllib.error.HTTPError) and last.code == 404):
+        src_log("FPL API", "fel", note=f"{path}: {_err_txt(last)}")
     raise RuntimeError(f"Kunde inte hämta {path}: {last}")
 
 
@@ -335,6 +404,61 @@ class Data:
     pass
 
 
+def sell_price(buy, now):
+    """Säljpris: inköpspris + hälften av prisökningen, avrundat nedåt. Vid prissänkning säljs till nuvarande pris."""
+    return buy + (now - buy) // 2 if now > buy else now
+
+
+def free_transfers_now(rows, chips_by_ev, max_ft):
+    """Fria byten inför nästa omgång, från historiken. Chipveckor (Wildcard/Free Hit) behåller antalet oförändrat.
+    Minuspoäng i en omgång visar exakt hur många fria byten som gick åt. Största antal = max_ft (1 + 4 sparade)."""
+    ft = None
+    for row in sorted(rows, key=lambda r: r["event"]):
+        ev = row["event"]
+        if ft is None:
+            ft = 1
+            continue
+        if chips_by_ev.get(ev) in ("wildcard", "freehit"):
+            continue
+        made = row.get("event_transfers", 0)
+        hits = row.get("event_transfers_cost", 0) // HIT_COST
+        before = made - hits if hits else ft
+        ft = min(max_ft, max(0, before - made) + 1)
+    return 1 if ft is None else ft
+
+
+def chips_remaining(windows, used, next_gw):
+    """Chip som ännu kan användas: finns i sitt fönster och har inte använts i det fönstret."""
+    out = []
+    for ch, a, b in windows:
+        if b < next_gw:
+            continue
+        if any(n == ch and a <= ev <= b for n, ev in used):
+            continue
+        out.append((ch, a, b))
+    return out
+
+
+def scoring_table(sc):
+    """Poängregler per position från bootstrap-static → game_config.scoring. Saknas ett värde används FPL:s
+    standardvärde (så som reglerna var när planeraren skrevs)."""
+    def per_pos(key, default):
+        v = sc.get(key, default)
+        if isinstance(v, dict):
+            return {p: f(v.get(POS_KEY[p]), f(default.get(p) if isinstance(default, dict) else default)) for p in POS_NAME}
+        return {p: f(v) for p in POS_NAME}
+
+    return {
+        "long": f(sc.get("long_play", 2)), "short": f(sc.get("short_play", 1)),
+        "goal": per_pos("goals_scored", {1: 10, 2: 6, 3: 5, 4: 4}),
+        "cs": per_pos("clean_sheets", {1: 4, 2: 4, 3: 1, 4: 0}),
+        "gc": per_pos("goals_conceded", {1: -1, 2: -1, 3: 0, 4: 0}),
+        "dc": per_pos("defensive_contribution", {1: 0, 2: 2, 3: 2, 4: 2}),
+        "assist": f(sc.get("assists", 3)), "save": f(sc.get("saves", 1)),
+        "yc": f(sc.get("yellow_cards", -1)), "rc": f(sc.get("red_cards", -3)),
+    }
+
+
 def load_all(cfg, horizon):
     D = Data()
     print("Hämtar spelare och lag ...")
@@ -365,23 +489,7 @@ def load_all(cfg, horizon):
     D.total_players = boot.get("total_players", 0)
 
     # poängregler direkt från FPL
-    sc = boot.get("game_config", {}).get("scoring", {})
-
-    def per_pos(key, default):
-        v = sc.get(key, default)
-        if isinstance(v, dict):
-            return {p: f(v.get(POS_KEY[p]), f(default.get(p) if isinstance(default, dict) else default)) for p in POS_NAME}
-        return {p: f(v) for p in POS_NAME}
-
-    D.S = {
-        "long": f(sc.get("long_play", 2)), "short": f(sc.get("short_play", 1)),
-        "goal": per_pos("goals_scored", {1: 10, 2: 6, 3: 5, 4: 4}),
-        "cs": per_pos("clean_sheets", {1: 4, 2: 4, 3: 1, 4: 0}),
-        "gc": per_pos("goals_conceded", {1: -1, 2: -1, 3: 0, 4: 0}),
-        "dc": per_pos("defensive_contribution", {1: 0, 2: 2, 3: 2, 4: 2}),
-        "assist": f(sc.get("assists", 3)), "save": f(sc.get("saves", 1)),
-        "yc": f(sc.get("yellow_cards", -1)), "rc": f(sc.get("red_cards", -3)),
-    }
+    D.S = scoring_table(boot.get("game_config", {}).get("scoring", {}))
     gs = boot.get("game_settings", {})
     D.team_limit = gs.get("squad_team_limit", 3)
     D.max_ft = 1 + gs.get("max_extra_free_transfers", 4)
@@ -426,22 +534,28 @@ def load_all(cfg, horizon):
     done = sorted({fx["event"] for fx in D.finished_fx})
     D.live_gws = done[-LIVE_GWS:]
     D.last_done = done[-1] if done else 0
-    if D.live_gws:
-        print(f"Hämtar matchdata GW{D.live_gws[0]}-{D.live_gws[-1]} (sparas, går snabbt nästa gång) ...")
-    paths = {gw: f"event/{gw}/live/" for gw in D.live_gws}
-    perm = {gw: bool(D.events.get(gw, {}).get("data_checked")) for gw in D.live_gws}
+    if done:
+        print(f"Hämtar matchdata GW{done[0]}-{done[-1]} (sparas, går snabbt nästa gång) ...")
+    paths = {gw: f"event/{gw}/live/" for gw in done}       # hela säsongen: statistikdatabasen
+    perm = {gw: bool(D.events.get(gw, {}).get("data_checked")) for gw in done}
     got = fetch_many([p for gw, p in paths.items() if perm[gw]], permanent=True)
     got.update(fetch_many([p for gw, p in paths.items() if not perm[gw]], permanent=False))
-    D.live = {}
+    D.live_all = {}
     for gw, p in paths.items():
         d = got.get(p)
         if d:
-            D.live[gw] = {e["id"]: e["stats"] for e in d.get("elements", [])}
+            D.live_all[gw] = {e["id"]: e["stats"] for e in d.get("elements", [])}
+    D.live = {gw: D.live_all[gw] for gw in D.live_gws if gw in D.live_all}   # modellens fönster
     D.team_fx_count = {}  # (lag, omgång) -> antal spelade matcher
     for fx in D.finished_fx:
         for t in (fx["team_h"], fx["team_a"]):
             D.team_fx_count[(t, fx["event"])] = D.team_fx_count.get((t, fx["event"]), 0) + 1
     D.team_played = {t: sum(v for (tt, _), v in D.team_fx_count.items() if tt == t) for t in D.teams}
+    D.team_home = {}      # (lag, omgång) -> hemma? Bara omgångar med en match (dubbelomgångar delas inte upp)
+    for fx in D.finished_fx:
+        for t, h in ((fx["team_h"], True), (fx["team_a"], False)):
+            if D.team_fx_count.get((t, fx["event"])) == 1:
+                D.team_home[(t, fx["event"])] = h
 
     load_manager(D, cfg, cur)
     return D
@@ -539,7 +653,7 @@ def apply_manual_transfers(D, cfg):
     for e in D.manual_errors:
         print(f"  ! gjorda byten: {e}")
     if made:
-        print(f"  {made} byte(n) du redan gjort räknas in" + (f" (−{4 * D.pending_hits} redan taget)" if D.pending_hits else ""))
+        print(f"  {made} byte(n) du redan gjort räknas in" + (f" (−{HIT_COST * D.pending_hits} redan taget)" if D.pending_hits else ""))
 
 
 def load_manager(D, cfg, cur):
@@ -583,38 +697,20 @@ def load_manager(D, cfg, cur):
     for i in squad:
         now = D.cost[i]
         b = buy.get(i, now - D.players[i].get("cost_change_start", 0))
-        D.sell[i] = b + (now - b) // 2 if now > b else now
+        D.sell[i] = sell_price(b, now)
     D.buy = {i: buy.get(i, D.cost[i] - D.players[i].get("cost_change_start", 0)) for i in squad}
     D.squad = squad
     D.bank_api = bank
     D.value = sum(D.sell[i] for i in squad) + bank
 
-    # fria byten: räknas från historiken; minuspoäng i en omgång avslöjar exakt läge
+    # fria byten: räknas från historiken (se free_transfers_now)
     chips_by_ev = {c["event"]: c["name"] for c in D.hist.get("chips", [])}
-    ft = None
-    for row in sorted(D.hist.get("current", []), key=lambda r: r["event"]):
-        ev = row["event"]
-        if ft is None:
-            ft = 1
-            continue
-        if chips_by_ev.get(ev) in ("wildcard", "freehit"):
-            continue                                   # sparade byten behålls
-        made = row.get("event_transfers", 0)
-        hits = row.get("event_transfers_cost", 0) // 4
-        before = made - hits if hits else ft          # vid minuspoäng vet vi exakt
-        ft = min(D.max_ft, max(0, before - made) + 1)
-    ft = 1 if ft is None else ft
+    ft = free_transfers_now(D.hist.get("current", []), chips_by_ev, D.max_ft)
     D.ft_est = max(0, ft - len(D.pending))
 
     # chips kvar (per fönster)
     used = [(c["name"], c["event"]) for c in D.hist.get("chips", [])]
-    D.chips_left = []
-    for ch, a, b in D.chip_windows:
-        if b < D.next_gw:
-            continue
-        if any(n == ch and a <= ev <= b for n, ev in used):
-            continue
-        D.chips_left.append((ch, a, b))
+    D.chips_left = chips_remaining(D.chip_windows, used, D.next_gw)
     D.chips_used = sorted(D.hist.get("chips", []), key=lambda c: c["event"])
 
 # ======================================================================= lagstyrka
@@ -625,6 +721,17 @@ def load_manager(D, cfg, cur):
 CALIB = os.path.join(DATA_PROC, "kalibrering.json")
 CALIB_BOUNDS = {"DECAY_PLAYER": (0.6, 1.0), "OLDER_WEIGHT": (0.0, 1.0), "PRIOR_MIN": (60, 1200),
                 "DECAY_START": (0.5, 1.0), "DECAY_TEAM": (0.7, 1.0), "SIM_SCALE": (1.2, 4.0)}
+# vikter som tools/backtest.py får ändra (bara efter godkänt prov på en separat valideringssäsong)
+BT_BOUNDS = {"START_RECENT_W": (0.3, 1.0), "XG_SHARE": (0.5, 1.0), "XA_SHARE": (0.5, 1.0), "TEAM_XG_W": (0.3, 1.0),
+             "PRIOR_SCALE": (0.4, 1.2), "SUB_MINUTES": (10.0, 35.0), "MATCH_K": (0.0, 50.0),
+             "FDR_SLOPE": (0.0, 0.3)}
+
+
+def _bps_ok(t):
+    xs, ys = (t or {}).get("x"), (t or {}).get("y")
+    return (isinstance(xs, list) and isinstance(ys, list) and len(xs) == len(ys) >= 3
+            and all(isinstance(v, (int, float)) for v in xs + ys) and all(a < b for a, b in zip(xs, xs[1:]))
+            and xs[0] > 0 and all(0 <= v <= 3 for v in ys))
 
 
 def load_calibration():
@@ -641,12 +748,25 @@ def load_calibration():
         v = (c.get("params") or {}).get(k)
         if isinstance(v, (int, float)) and lo <= v <= hi:
             g[k] = type(g[k])(v) if isinstance(g[k], int) else float(v)
-    t = c.get("bps_bonus") or {}
-    xs, ys = t.get("x"), t.get("y")
-    if (isinstance(xs, list) and isinstance(ys, list) and len(xs) == len(ys) >= 3
-            and all(isinstance(v, (int, float)) for v in xs + ys) and all(a < b for a, b in zip(xs, xs[1:]))
-            and xs[0] > 0 and all(0 <= v <= 3 for v in ys)):
-        g["BPS_BONUS"] = {"x": [float(v) for v in xs], "y": [float(v) for v in ys]}
+    bt = c.get("backtest") or {}                    # från tools/backtest.py: går före kalibreringens värden
+    for t in (c.get("bps_bonus"), bt.get("bps_bonus")):
+        if _bps_ok(t):
+            g["BPS_BONUS"] = {"x": [float(v) for v in t["x"]], "y": [float(v) for v in t["y"]]}
+    for k, (lo, hi) in BT_BOUNDS.items():
+        v = (bt.get("params") or {}).get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi:
+            g[k] = float(v)
+    if (bt.get("params") or {}).get("TEAM_SOURCE") in ("egen", "fdr"):
+        g["TEAM_SOURCE"] = bt["params"]["TEAM_SOURCE"]
+    bc = bt.get("bonus_cond")
+    try:
+        tab = {int(pos): {key: [float(x) for x in q] for key, q in t.items()} for pos, t in (bc or {}).items()}
+        ok = tab and all(len(q) == 4 and abs(sum(q) - 1) < 1e-3 and min(q) >= 0 for t in tab.values() for q in t.values()) \
+            and all(f"{r},{c_}" in t for t in tab.values() for r in range(4) for c_ in (0, 1))
+        if ok:
+            g["BONUS_COND"] = tab
+    except (TypeError, ValueError, AttributeError):
+        pass
     return c
 
 
@@ -663,17 +783,23 @@ def fetch_json_url(url, name):
     os.makedirs(CACHE, exist_ok=True)
     fp = os.path.join(CACHE, name)
     try:
+        if NET["down"]:
+            raise OSError("inget nät")
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=25) as r:
             data = json.loads(r.read().decode("utf-8"))
         with open(fp, "w") as fh:
             json.dump(data, fh)
+        src_log(_src_of(name), "ok", time.time())
         return data
-    except Exception:
+    except Exception as e:
         try:
             with open(fp) as fh:
-                return json.load(fh)
+                data = json.load(fh)
+            src_log(_src_of(name), "gammal", os.path.getmtime(fp), _err_txt(e))
+            return data
         except Exception:
+            src_log(_src_of(name), "fel", note=_err_txt(e))
             return None
 
 
@@ -682,6 +808,7 @@ def load_squadpilot(D):
     chipstatistik och EO i toppen. Allt är valfritt - saknas eller passar inte filerna används bara egen modell."""
     D.sp, D.sp_odds, D.sp_eo, D.sp_priors, D.sp_gen, D.sp_eo_gen = {}, {}, {}, {}, "", ""
     if os.environ.get("FPL_MOCK") or os.environ.get("FPL_NO_SP") or not getattr(D, "use_sp", False):
+        src_log("SquadPilot", "av", note="bara lokalt (saknar licens)" if CI else "avstängt i inställningarna")
         return
     first = D.deadlines.get(1)
     season = f"{first.year}-{str(first.year + 1)[2:]}" if first else ""
@@ -772,18 +899,26 @@ def fetch_csv(url, name, permanent=False):
     fp = os.path.join(CACHE, name)
     text = None
     if permanent and os.path.exists(fp) and os.path.getsize(fp) > 0:
+        src_log(_src_of(name), "cache")
         with open(fp, encoding="utf-8") as fh:
             return list(csv.DictReader(io.StringIO(fh.read())))
     try:
+        if NET["down"]:
+            raise OSError("inget nät")
         req = urllib.request.Request(url, headers={"User-Agent": UA})
         with urllib.request.urlopen(req, timeout=20) as r:
             text = r.read().decode("utf-8")
         with open(fp, "w", encoding="utf-8") as fh:
             fh.write(text)
-    except Exception:
+        src_log(_src_of(name), "ok", time.time())
+    except Exception as e:
         if os.path.exists(fp):
             with open(fp, encoding="utf-8") as fh:
                 text = fh.read()
+            if text:
+                src_log(_src_of(name), "gammal", os.path.getmtime(fp), _err_txt(e))
+        elif not (isinstance(e, urllib.error.HTTPError) and e.code == 404):   # 404 = omgången finns inte än (normalt)
+            src_log(_src_of(name), "fel", note=_err_txt(e))
     if not text:
         return None
     return list(csv.DictReader(io.StringIO(text)))
@@ -836,15 +971,18 @@ def load_cups(D):
 
 CORE_BASE = "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/{season}/By%20Tournament/{tour}/GW{gw}/{file}"
 EURO_TOURS = ("Champions%20League", "Europa%20League", "Conference%20League")
-PEN_XG = 0.76          # xG för en straff
+PEN_XG = 0.76          # xG för en straff (vanligt värde i xG-modeller; ungefär andelen mål på straff i PL)
 CORE_SUM = ("minutes_played", "xg", "xgot", "touches_opposition_box", "big_chances_missed", "total_shots",
             "penalties_scored", "penalties_missed", "saves", "xgot_faced", "goals_prevented", "defensive_contributions")
+CORE_GW = CORE_SUM + ("shots_on_target", "chances_created", "tackles_won", "interceptions", "recoveries",
+                      "blocks", "clearances")         # sparas per omgång för statistikdatabasen
 
 
 def load_core(D):
     """Matchdata per spelare från FPL-Core-Insights: straffar, avslut, målvakter, fasta situationer och
     Europaminuter. Frivilligt: misslyckas något fortsätter planeraren utan."""
     D.core, D.core_ok, D.euro, D.team_pen, D.team_setxg = {}, False, {}, {}, {}
+    D.core_gw = {}
     first = D.deadlines.get(1)
     if not first:
         return
@@ -888,6 +1026,9 @@ def load_core(D):
                 c = D.core.setdefault(i, {k: 0.0 for k in CORE_SUM})
                 for k in CORE_SUM:
                     c[k] += num(r.get(k))
+                cg = D.core_gw.setdefault(g, {}).setdefault(i, {k: 0.0 for k in CORE_GW})
+                for k in CORE_GW:
+                    cg[k] += num(r.get(k))
                 pen_att[D.club[i]] += num(r.get("penalties_scored")) + num(r.get("penalties_missed"))
         elif kind == "m":
             for r in rows:
@@ -980,6 +1121,7 @@ def load_understat(D):
     import csv
     D.us, D.us_ok = {}, False
     if not getattr(D, "use_us", False) or os.environ.get("FPL_MOCK"):
+        src_log("Understat", "av", note="avstängt i inställningarna" if not getattr(D, "use_us", False) else "testläge")
         return
     first = D.deadlines.get(1)
     if not first:
@@ -991,6 +1133,7 @@ def load_understat(D):
     if os.path.exists(fp) and os.path.getsize(fp) > 0:
         with open(fp, encoding="utf-8") as fh:
             rows = list(csv.DictReader(fh))
+        src_log("Understat", "cache", os.path.getmtime(fp))
     if rows is None:
         print("Hämtar Understat ...")
         for url in (US_API_URL, US_LEAGUE_URL):
@@ -1008,6 +1151,7 @@ def load_understat(D):
                     w = csv.DictWriter(fh, fieldnames=list(rows[0]))
                     w.writeheader()
                     w.writerows(rows)
+                src_log("Understat", "ok", time.time())
                 break
             if "come back soon" in text:
                 print("  ! Understat är nere just nu (\"We will come back soon\") - fortsätter utan")
@@ -1018,7 +1162,9 @@ def load_understat(D):
             with open(os.path.join(CACHE, old[-1]), encoding="utf-8") as fh:
                 rows = list(csv.DictReader(fh))
             print(f"  ! använder sparad Understat-data ({old[-1]})")
+            src_log("Understat", "gammal", os.path.getmtime(os.path.join(CACHE, old[-1])), f"sparad {old[-1]}")
     if not rows:
+        src_log("Understat", "fel", note="svarade inte")
         return
     # lag: Understats namn -> FPL-lag
     fpl_team = {}
@@ -1095,11 +1241,12 @@ def strength_prior(D):
     dfn = {t["id"]: f(t.get("strength_defence_home")) + f(t.get("strength_defence_away")) for t in T}
     if all(v > 0 for v in att.values()) and all(v > 0 for v in dfn.values()):
         ma, md = sum(att.values()) / len(att), sum(dfn.values()) / len(dfn)
-        return {t: ((att[t] / ma) ** 1.5, (md / dfn[t]) ** 1.5) for t in att}
+        return {t: ((att[t] / ma) ** 1.5, (md / dfn[t]) ** 1.5) for t in att}   # ^1,5 sprider ut FPL:s skala. Antagande
     ov = {t["id"]: (f(t.get("strength_overall_home")) + f(t.get("strength_overall_away"))) / 2 for t in T}
     if not any(ov.values()):
         return {t: (1.0, 1.0) for t in ov}
     m = sum(ov.values()) / len(ov)
+    # 12 % per steg i FPL:s samlade styrka (1-5). Antagande, bara utgångsläge som krymps bort när matcher spelas
     return {t: (clamp(1 + 0.12 * (v - m), 0.6, 1.5), clamp(1 - 0.12 * (v - m), 0.6, 1.5)) for t, v in ov.items()}
 
 
@@ -1146,7 +1293,7 @@ def team_ratings(D):
     D.mu = mu_g
     D.mu_x = mu_x
     ratio = home_g / away_g if away_g else 1.2
-    D.home = clamp(math.sqrt(ratio), 1.0, 1.2)
+    D.home = clamp(math.sqrt(ratio), 1.0, 1.2)   # hemmafördel från säsongens mål (roten delas på för och emot)
     D.att, D.dfn = {}, {}
     prior = strength_prior(D)
     for t, a in acc.items():
@@ -1156,8 +1303,9 @@ def team_ratings(D):
         att_g = (a["gf"] / a["n"]) / mu_g
         def_g = (a["ga"] / a["n"]) / mu_g
         if a["nx"] > 0 and mu_x > 0:
-            att = 0.65 * (a["xf"] / a["nx"]) / mu_x + 0.35 * att_g
-            dfn = 0.65 * (a["xa"] / a["nx"]) / mu_x + 0.35 * def_g
+            # TEAM_XG_W (65 % xG): prövad i backtest 2025-26 (0,5/0,8/1,0 inte bättre), se BACKTEST.md
+            att = TEAM_XG_W * (a["xf"] / a["nx"]) / mu_x + (1 - TEAM_XG_W) * att_g
+            dfn = TEAM_XG_W * (a["xa"] / a["nx"]) / mu_x + (1 - TEAM_XG_W) * def_g
         else:
             att, dfn = att_g, def_g
         k = 3.0  # krymp mot FPL:s egen bedömning av laget (1-5), eller mot snittet om den saknas
@@ -1168,15 +1316,17 @@ def team_ratings(D):
 
 def fixture_lambdas(D, team, opp, home, diff):
     """(förväntade mål för, emot, anfallsfaktor mot lagets snitt, försvarsfaktor mot lagets snitt)."""
-    if D.has_ratings:
+    if D.has_ratings and TEAM_SOURCE != "fdr":
         hm = D.home if home else 1 / D.home
         lam_for = D.mu * D.att[team] * D.dfn[opp] * hm
         lam_ag = D.mu * D.att[opp] * D.dfn[team] / hm
         am, dm = D.dfn[opp] * hm, D.att[opp] / hm
     else:
-        m = 1 + 0.12 * (3 - diff)
+        # FPL:s svårighet 1-5 (reserv när lagstyrka saknas, eller TEAM_SOURCE = "fdr"). Lutning prövad i tools/backtest.py
+        m = 1 + FDR_SLOPE * (3 - diff)
         hm = 1.08 if home else 0.93
-        lam_for, lam_ag, am, dm = 1.4 * m * hm, 1.4 / (m * hm), m * hm, 1 / (m * hm)
+        mu = getattr(D, "mu", 1.4) if D.has_ratings else 1.4
+        lam_for, lam_ag, am, dm = mu * m * hm, mu / (m * hm), m * hm, 1 / (m * hm)
     odds = getattr(D, "sp_odds", None)
     if odds:
         fid = D.fx_id.get((team, opp) if home else (opp, team))
@@ -1241,7 +1391,8 @@ def player_features(D):
     for pos in POS_NAME:
         ps = [p for i, p in D.players.items() if D.pos[i] == pos and f(p.get("minutes")) >= 450]
         mins = sum(f(p.get("minutes")) for p in ps) or 1.0
-        prior[pos] = {k: 0.75 * 90 * sum(f(p.get(k)) for p in ps) / mins for k in keys if k != "minutes"}
+        # PRIOR_SCALE (0,75): snittet för ordinarie överskattar en okänd spelare. Prövad i backtest: 1,0 bara 0,13 % bättre, behålls
+        prior[pos] = {k: PRIOR_SCALE * 90 * sum(f(p.get(k)) for p in ps) / mins for k in keys if k != "minutes"}
     dc_prior = {}
     for pos in POS_NAME:
         hit = tot = 0
@@ -1300,19 +1451,22 @@ def player_features(D):
         tp = max(1, D.team_played.get(team, 0))
         season_start = clamp(f(p.get("starts")) / tp, 0, 1)
         recent_start = w_st / w_tm if w_tm > 0 else season_start
-        pstart = clamp(0.75 * recent_start + 0.25 * season_start, 0.0, 0.97)
+        # START_RECENT_W (75 % senaste omgångarna): prövad i backtest, bäst av 0,5-0,9. Tak 97 %: antagande
+        pstart = clamp(START_RECENT_W * recent_start + (1 - START_RECENT_W) * season_start, 0.0, 0.97)
         if f(p.get("minutes")) == 0:
             pstart = 0.0
+        # krympning med låtsasdata (antaganden, inte prövade separat): inhopp mot 20 %, minuter per start mot 80,
+        # andel starter med 60+ min mot 85 % (1,7 av 2)
         psub = (w_sub + 0.2) / (w_subopp + 1.0)
         asm = clamp((sm + 80.0) / (sn + 1.0), 45.0, 90.0)
         p60 = clamp((s60 + 1.7) / (s60n + 2.0), 0.3, 0.98)
         pr = dict(prior[pos])
         cr = core_rates(D, i)
         if cr and f(p.get("minutes")) < 450 and box_mean.get(pos):   # få minuter: touches i straffområdet styr xG-priorn
-            pr["expected_goals"] *= clamp(math.sqrt(cr["box90"] / box_mean[pos]), 0.6, 1.8)
+            pr["expected_goals"] *= clamp(math.sqrt(cr["box90"] / box_mean[pos]), 0.6, 1.8)   # dämpat och begränsat. Antagande
         hp = getattr(D, "hist_prior", {}).get(i)
         if hp:                                   # förra säsongen väger mer än positionssnittet
-            pr.update({k: 0.85 * v for k, v in hp.items()})
+            pr.update({k: 0.85 * v for k, v in hp.items()})   # 0,85: spelare tappar ofta lite mellan säsonger. Antagande
         prior_min = PRIOR_MIN * (2 if hp else 1)
         mins90 = (W["minutes"] + old["minutes"] + prior_min) / 90.0
 
@@ -1336,7 +1490,8 @@ def player_features(D):
             xg_mix = (1 - wu) * xg_fpl + wu * us90
         elif use_us and i not in D.us and f(p.get("minutes")) > 0:
             D.us_missing.append(i)
-        xg90 = max(0.0, 0.85 * (xg_mix + pen90) + 0.15 * rate("goals_scored"))
+        # XG_SHARE (85 % xG): prövad i backtest, 0,7 och 1,0 inte bättre på 2025-26
+        xg90 = max(0.0, XG_SHARE * (xg_mix + pen90) + (1 - XG_SHARE) * rate("goals_scored"))
         bonus90 = rate("bonus")
         if has["bps"] and W_BPS > 0:
             bonus90 = W_BPS * bps_bonus(rate("bps")) + (1 - W_BPS) * bonus90
@@ -1348,13 +1503,14 @@ def player_features(D):
                 own_v = 90 * (W["expected_goals_conceded"] + old["expected_goals_conceded"]) / on_min
                 sh = min(1.0, f(p.get("minutes")) / XGC_SHRINK_MIN) if XGC_SHRINK_MIN else 1.0
                 xgc_rel = clamp((sh * own_v + (1 - sh) * team_v) / team_v, 0.6, 1.5)
-        xa90 = 0.85 * rate("expected_assists") + 0.15 * rate("assists")
+        xa90 = XA_SHARE * rate("expected_assists") + (1 - XA_SHARE) * rate("assists")
         D.feat[i] = {
             "pstart": pstart, "psub": psub, "asm": asm, "p60": p60,
             "xg90": xg90, "xa90": xa90, "pen90": pen90, "bonus90": bonus90, "xgc_rel": xgc_rel, "saves90": rate("saves") if pos == 1 else 0.0,
             "yc90": rate("yellow_cards"), "rc90": rate("red_cards"),
             "dc_hit": (dch + 2.0 * dc_prior.get(pos, 0.0)) / (dcn + 2.0) if pos in DC_THRESHOLD else 0.0,
             "dc90": rate("defensive_contribution"),
+            "n90": mins90,                       # underlag i 90-minutersmatcher (egna + krympningens), för osäkerheten
             "recent_min": recent_min[-5:],
         }
     if D.us_missing:
@@ -1367,6 +1523,76 @@ def player_features(D):
                 fh.write("\n".join(names) + "\n")
         except OSError:
             pass
+
+
+STAT_WINDOWS = (3, 4, 5, 6)    # senaste N omgångar som laget spelat (blanka omgångar räknas inte)
+STAT_FPL = ("minutes", "starts", "goals_scored", "assists", "expected_goals", "expected_assists",
+            "expected_goal_involvements", "expected_goals_conceded", "goals_conceded", "clean_sheets", "saves",
+            "bonus", "bps", "defensive_contribution", "tackles", "clearances_blocks_interceptions", "recoveries",
+            "yellow_cards", "red_cards", "total_points")
+STAT_CORE = ("total_shots", "shots_on_target", "big_chances_missed", "chances_created", "touches_opposition_box",
+             "xgot", "xgot_faced", "goals_prevented", "tackles_won", "interceptions", "blocks", "clearances")
+STAT_FILE = os.path.join(CACHE, "statistik.json")
+
+
+def build_stats(D):
+    """Statistik per spelare: totalt och per 90 för senaste 3/4/5/6 omgångar, hela säsongen, hemma och borta.
+    Källor: FPL event/{gw}/live (alla fält i STAT_FPL) och FPL-Core-Insights per match (STAT_CORE, npxG).
+    Per 90 för Core-fält räknas på minuterna i matcher där Core har data. Påverkar inte xP."""
+    team_gws = {t: sorted(g for (tt, g) in D.team_fx_count if tt == t) for t in D.teams}
+    D.stats = {}
+    for i in D.players:
+        t, pos = D.club[i], D.pos[i]
+        gws = team_gws.get(t, [])
+        rows = {}
+        for g in gws:
+            s_ = D.live_all.get(g, {}).get(i)
+            c = D.core_gw.get(g, {}).get(i)
+            r = {k: f(s_.get(k)) for k in STAT_FPL} if s_ else {}
+            if c:
+                for k in STAT_CORE:
+                    r[k] = c.get(k, 0.0)
+                r["npxg"] = max(0.0, c["xg"] - PEN_XG * (c["penalties_scored"] + c["penalties_missed"]))
+                r["_cmin"] = c["minutes_played"]
+            if s_ and f(s_.get("starts")) >= 1 and D.team_fx_count.get((t, g)) == 1 and pos in DC_THRESHOLD:
+                r["_dcs"] = 1.0
+                r["_dch"] = 1.0 if f(s_.get("defensive_contribution")) >= DC_THRESHOLD[pos] else 0.0
+            rows[g] = r
+        if not any(r.get("minutes") for r in rows.values()):
+            continue
+        wins = {str(n): gws[-n:] for n in STAT_WINDOWS}
+        wins["säsong"] = gws
+        wins["hemma"] = [g for g in gws if D.team_home.get((t, g)) is True]
+        wins["borta"] = [g for g in gws if D.team_home.get((t, g)) is False]
+        out = {}
+        for name, gl in wins.items():
+            tot = {}
+            for g in gl:
+                for k, v in rows[g].items():
+                    tot[k] = tot.get(k, 0.0) + v
+            mins, cmin = tot.get("minutes", 0.0), tot.get("_cmin", 0.0)
+            w = {"omg": len(gl), "min": int(mins), "tot": {}, "p90": {}}
+            for k, v in tot.items():
+                if k.startswith("_"):
+                    continue
+                w["tot"][k] = round(v, 2)
+                den = cmin if k in STAT_CORE or k == "npxg" else mins
+                if den >= 90 and k not in ("minutes", "starts"):
+                    w["p90"][k] = round(v * 90 / den, 2)
+            if tot.get("_dcs"):
+                w["dc_chans"] = round(tot.get("_dch", 0.0) / tot["_dcs"], 3)
+            out[name] = w
+        D.stats[i] = out
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        with open(STAT_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"skapad": datetime.now(timezone.utc).isoformat(timespec="minutes"), "senast_spelad": D.last_done,
+                       "fonster": [str(n) for n in STAT_WINDOWS] + ["säsong", "hemma", "borta"],
+                       "kallor": {"fpl_live": list(STAT_FPL), "fpl_core": list(STAT_CORE) + ["npxg"]},
+                       "spelare": {str(i): v for i, v in D.stats.items()}}, fh, ensure_ascii=False, separators=(",", ":"))
+    except OSError:
+        pass
+    print(f"  Statistik: {len(D.stats)} spelare, fönster 3/4/5/6/säsong/hemma/borta")
 
 
 def availability(D, p, gw, k):
@@ -1384,18 +1610,18 @@ def availability(D, p, gw, k):
         return 0.9 if st in ("i", "s") else 1.0       # första matchen tillbaka: lite osäkert
     if st == "d":
         base = (ch if ch is not None else 75) / 100
-        return clamp(base + 0.25 * k, 0, 1)
+        return clamp(base + 0.25 * k, 0, 1)            # tveksam: +25 %-enheter per omgång framåt. Antagande
     if st == "s":
         return 0.0 if k == 0 else 1.0
     if st == "i":
         if ch:
-            return clamp(ch / 100 + 0.2 * k, 0, 1)
-        return [0.0, 0.15, 0.4, 0.6, 0.75, 0.85][min(k, 5)]
+            return clamp(ch / 100 + 0.2 * k, 0, 1)      # skadad med angiven chans: +20 %-enheter per omgång. Antagande
+        return [0.0, 0.15, 0.4, 0.6, 0.75, 0.85][min(k, 5)]   # skadad utan datum: gradvis tillbaka. Antagande
     return 1.0
 
 
 REST_DAYS = 3.2       # så här kort vila (dagar) = rotationsrisk
-REST_FACTOR = 0.88    # startchansen gånger detta för spelare som roteras ibland (startar 50-90 %)
+REST_FACTOR = 0.88    # startchansen gånger detta för spelare som roteras ibland (startar 50-90 %). Antagande: cupmatcher saknas i historisk data
 
 
 def rest_days(D, team):
@@ -1412,35 +1638,50 @@ def rest_days(D, team):
     return out
 
 
-def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
-    p, ft, pos, team, S = D.players[i], D.feat[i], D.pos[i], D.club[i], D.S
+SUB_MINUTES = 22.0     # förväntade minuter för en inhoppare. Uppmätt 18 min per inhopp 2023-26, men 22 gav lika lågt fel i backtest (inhopp ger oftare poäng än minuterna säger)
+
+
+def fixture_params(D, i, opp, home, diff, rest=7.0):
+    """Modellens parametrar för en spelare i en match. Används av både xP (fixture_points) och poängfördelningen
+    (fixture_dist), så att de alltid bygger på samma tal."""
+    ft, pos, team = D.feat[i], D.pos[i], D.club[i]
     lam_for, lam_ag, att_mult, def_mult = fixture_lambdas(D, team, opp, home, diff)
     ps, p60, asm, psub = ft["pstart"], ft["p60"], ft["asm"], ft["psub"]
     if rest <= REST_DAYS and 0.5 <= ps <= 0.9:      # tätt mellan matcherna: rotationsspelare vilas oftare
         ps *= REST_FACTOR
-    em = ps * asm + (1 - ps) * psub * 22.0                          # förväntade minuter
-    app = ps * (p60 * S["long"] + (1 - p60) * S["short"]) + (1 - ps) * psub * S["short"]
-    goals = ft["xg90"] * em / 90 * att_mult
-    assists = ft["xa90"] * em / 90 * att_mult
     on = min(asm, 90) / 90
     if pos <= 2:              # MV/FÖR: spelarens egen xGC per 90 vägs in mot lagets försvar
         lam_ag *= (1 - W_XGC) + W_XGC * ft.get("xgc_rel", 1.0)
     pcs = math.exp(-lam_ag * on)
-    play60 = ps * p60
-    cs = play60 * pcs * S["cs"][pos]
-    gc = ps * e_floor_div(lam_ag * on, 2) * S["gc"][pos] if S["gc"][pos] else 0.0
-    saves = 0.0
-    if pos == 1:
-        saves = S["save"] * e_floor_div(ft["saves90"] * em / 90 * def_mult, 3)
-    dc = 0.0
-    if pos in DC_THRESHOLD and S["dc"][pos]:
-        dc = ps * clamp(ft["dc_hit"] * def_mult ** 0.25, 0, 0.95) * S["dc"][pos]
     if pos >= 3:
-        bf = att_mult ** 0.5
+        bf = att_mult ** 0.5   # bonus följer anfallsläget, dämpat (kvadratrot): antagande, inte prövad i backtest (fas 4)
     else:
         base_cs = math.exp(-D.mu * D.dfn.get(team, 1.0) * on) if D.has_ratings else 0.3
-        bf = clamp((pcs / max(base_cs, 0.05)) ** 0.5, 0.6, 1.6)
-    bonus = ft["bonus90"] * em / 90 * bf
+        bf = clamp((pcs / max(base_cs, 0.05)) ** 0.5, 0.6, 1.6)   # MV/FÖR: bonus följer nollchansen, dämpat och begränsat
+    return {"ps": ps, "p60": p60, "asm": asm, "psub": psub, "on": on, "lam_for": lam_for, "lam_ag": lam_ag,
+            "pcs": pcs, "att": att_mult, "dfm": def_mult, "bf": bf}
+
+
+def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
+    ft, pos, S = D.feat[i], D.pos[i], D.S
+    P = fixture_params(D, i, opp, home, diff, rest)
+    ps, p60, asm, psub, on = P["ps"], P["p60"], P["asm"], P["psub"], P["on"]
+    em = ps * asm + (1 - ps) * psub * SUB_MINUTES                   # förväntade minuter
+    app = ps * (p60 * S["long"] + (1 - p60) * S["short"]) + (1 - ps) * psub * S["short"]
+    goals = ft["xg90"] * em / 90 * P["att"]
+    assists = ft["xa90"] * em / 90 * P["att"]
+    pcs = P["pcs"]
+    play60 = ps * p60
+    cs = play60 * pcs * S["cs"][pos]
+    gc = ps * e_floor_div(P["lam_ag"] * on, 2) * S["gc"][pos] if S["gc"][pos] else 0.0
+    saves = 0.0
+    if pos == 1:
+        saves = S["save"] * e_floor_div(ft["saves90"] * em / 90 * P["dfm"], 3)
+    dc = 0.0
+    if pos in DC_THRESHOLD and S["dc"][pos]:
+        # defensiva bidrag: andel starter över gränsen, lite högre mot starka anfall (^0,25: antagande, inte prövad i backtest (fas 4))
+        dc = ps * clamp(ft["dc_hit"] * P["dfm"] ** 0.25, 0, 0.95) * S["dc"][pos]
+    bonus = ft["bonus90"] * em / 90 * P["bf"]
     cards = (ft["yc90"] * S["yc"] + ft["rc90"] * S["rc"]) * em / 90
     total = app + goals * S["goal"][pos] + assists * S["assist"] + cs + gc + saves + dc + bonus + cards
     if detail is not None:
@@ -1451,10 +1692,259 @@ def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
         detail["_xg"] = detail.get("_xg", 0.0) + goals
         detail["_xa"] = detail.get("_xa", 0.0) + assists
         detail["_cs"] = max(detail.get("_cs", 0.0), pcs)
+        detail["_em"] = detail.get("_em", 0.0) + em
+        detail["_pstart"] = max(detail.get("_pstart", 0.0), ps)
+        play = ps + (1 - ps) * psub
+        detail["_pplay"] = 1 - (1 - detail.get("_pplay", 0.0)) * (1 - play)   # minst en match i omgången
+        detail["_n"] = detail.get("_n", 0) + 1
     return total
 
 
-YC_RULES = ((19, 5, 1), (32, 10, 2))   # gula kort till och med GW: antal -> avstängning i så många matcher
+# ======================================================================= poängfördelning (osäkerhet)
+
+DIST_MIN_XP = 6.0      # fördelning räknas för truppen och spelare med minst så här mycket xP över perioden (tid i a-Shell)
+DIST_PRUNE = 1e-6      # sannolikheter under detta tas bort (påverkar inte P10/P90)
+BONUS_SPLIT = (1 / 3, 1 / 3, 1 / 3)   # P(1, 2, 3 bonus | bonus > 0). Uppmätt i vaastav 2023-24 - 2025-26: 0,33/0,33/0,33
+# Etiketter (beskrivande, påverkar inte xP). Gränserna valdes från fördelningen för spelare med minst 2 xP i GW16 2026/27:
+SAFE_P2 = 0.85         # "Säker": minst 2 p med 85 % chans (ungefär de 15 % säkraste)
+TOP_P10 = 0.06         # "Tak": chans till 10+ minst 6 % (ungefär de 10 % med högst tak)
+GAMBLE_P2, GAMBLE_P10 = 0.75, 0.04    # "Chansning": under 75 % chans till 2+ men minst 4 % chans till 10+
+
+
+def _conv(a, b):
+    out = {}
+    for x, p in a.items():
+        for y, q in b.items():
+            pq = p * q
+            if pq >= DIST_PRUNE:
+                out[x + y] = out.get(x + y, 0.0) + pq
+    return out
+
+
+def _mix(parts):
+    """Blandning av fördelningar: [(vikt, fördelning), ...]."""
+    out = {}
+    for w, d in parts:
+        if w <= 0:
+            continue
+        for x, p in d.items():
+            out[x] = out.get(x, 0.0) + w * p
+    return out
+
+
+def _poisson_pts(lam, pts, kmax=4):
+    """Poäng = pts per händelse, antal ~ Poisson(lam). Svansen samlas i kmax."""
+    if lam <= 0 or pts == 0:
+        return {0: 1.0}
+    out, acc = {}, 0.0
+    for k in range(kmax):
+        q = pois(lam, k)
+        out[k * pts] = out.get(k * pts, 0.0) + q
+        acc += q
+    out[kmax * pts] = out.get(kmax * pts, 0.0) + max(0.0, 1 - acc)
+    return out
+
+
+RATE_POINTS = 7        # antal punkter i fördelningen för osäkerhet i takten
+RATE_K_STEPS = (1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)   # formparametern avrundas till närmaste steg (sparar tid)
+BONUS_COND = None      # P(bonus 0/1/2/3 | position, mål+assist (0-3), nolla) från kalibrering.json (tools/backtest.py).
+                       # None = bonus oberoende av mål (som före 3.4). Skalas så att snittet blir modellens bonus.
+MATCH_K = 0.0          # variation från match till match (t.ex. att laget gör 4 mål) som en extra Gamma-faktor med denna
+                       # formparameter; 0 = av. Kalibreras i tools/backtest.py mot andelen 10+ (fas 4)
+
+
+def rate_multipliers(k):
+    """Punkter med lika vikt för en Gamma-fördelning med snitt 1 och formparameter k (Wilson-Hilferty),
+    normerade så att snittet blir exakt 1. Ger osäkerhet i spelarens takt utan att ändra xP."""
+    from statistics import NormalDist
+    nd = NormalDist()
+    pts = []
+    for j in range(RATE_POINTS):
+        z = nd.inv_cdf((j + 0.5) / RATE_POINTS)
+        pts.append(max(0.0, 1 - 1 / (9 * k) + z / (3 * math.sqrt(k))) ** 3)
+    m = sum(pts) / len(pts)
+    return [x / m for x in pts]
+
+
+def fixture_dist(D, i, P):
+    """Poängfördelning för en match: samma delar som fixture_points, men som sannolikheter.
+    Med BONUS_COND (kalibrerad) hänger bonus ihop med mål, assist och nolla; övriga delar antas oberoende."""
+    ft, pos, S = D.feat[i], D.pos[i], D.S
+    ps, p60, asm, psub, on = P["ps"], P["p60"], P["asm"], P["psub"], P["on"]
+
+    G, A = int(S["goal"][pos]), int(S["assist"])
+    T = (BONUS_COND or {}).get(pos)
+
+    def ga_joint(mins, g):
+        """Mål och assist som (poäng, antal mål+assist upp till 3)."""
+        def pk(lam):
+            q = [pois(lam, k) for k in range(4)]
+            return q + [max(0.0, 1 - sum(q))]
+        pg = pk(ft["xg90"] * mins / 90 * P["att"] * g)
+        pa = pk(ft["xa90"] * mins / 90 * P["att"] * g)
+        out = {}
+        for kg, qg in enumerate(pg):
+            for ka, qa in enumerate(pa):
+                key = (kg * G + ka * A, min(kg + ka, 3))
+                out[key] = out.get(key, 0.0) + qg * qa
+        return out
+
+    def attack_one(mins, g, pc):
+        """Mål, assist och bonus. Med BONUS_COND hänger bonus ihop med mål, assist och nolla (pc = nollchans i
+        scenariot); skalat så att snittet blir modellens bonus. Ger (fördelning utan nolla, fördelning med nolla)."""
+        b = ft["bonus90"] * mins / 90 * P["bf"] * g
+        J = ga_joint(mins, g)
+        if not T:
+            pany = min(1.0, b / 2)              # E[bonus | bonus > 0] = 2 med jämn fördelning 1/2/3
+            bon = {0: 1 - pany, 1: pany * BONUS_SPLIT[0], 2: pany * BONUS_SPLIT[1], 3: pany * BONUS_SPLIT[2]}
+            d = {}
+            for (pt, _), q in J.items():
+                d[pt] = d.get(pt, 0.0) + q
+            d = _conv(d, bon)
+            return d, d
+        eb = lambda r, c: T[f"{r},{c}"][1] + 2 * T[f"{r},{c}"][2] + 3 * T[f"{r},{c}"][3]
+        etab = sum(q * ((1 - pc) * eb(r, 0) + pc * eb(r, 1)) for (pt, r), q in J.items())
+        scale = b / etab if etab > 0 else 0.0
+        outs = []
+        for c in (0, 1):
+            d = {}
+            for (pt, r), q in J.items():
+                t = T[f"{r},{c}"]
+                s_ = 1 - t[0]
+                pany = min(1.0, scale * s_)
+                d[pt] = d.get(pt, 0.0) + q * (1 - pany)
+                if s_ > 0:
+                    for bb in (1, 2, 3):
+                        d[pt + bb] = d.get(pt + bb, 0.0) + q * pany * t[bb] / s_
+            outs.append(d)
+        return outs[0], outs[1]
+
+    def attack(mins, pc=0.0):
+        # osäker takt: samma faktor på mål, assist och bonus (de hänger ihop), snitt 1 så att xP inte ändras
+        gs = rate_points(D, i)
+        parts = [attack_one(mins, g, pc) for g in gs]
+        d0 = _mix([(1 / len(gs), x[0]) for x in parts])
+        d1 = _mix([(1 / len(gs), x[1]) for x in parts]) if T else d0
+        yc = min(1.0, ft["yc90"] * mins / 90)
+        rc = min(1.0, ft["rc90"] * mins / 90)
+        cards = {0: (1 - yc) * (1 - rc)}
+        cards[int(S["yc"])] = cards.get(int(S["yc"]), 0.0) + yc * (1 - rc)
+        cards[int(S["rc"])] = cards.get(int(S["rc"]), 0.0) + rc
+        return _conv(d0, cards), (_conv(d1, cards) if T else None)
+
+    lam = P["lam_ag"] * on
+    pc60 = pois(lam, 0)
+    extra = {0: 1.0}                            # räddningar och defensiva bidrag (startspelare)
+    if pos == 1 and S["save"]:
+        n = _poisson_pts(ft["saves90"] * asm / 90 * P["dfm"], 1, kmax=12)
+        sv = {}
+        for k, q in n.items():
+            sv[(k // 3) * int(S["save"])] = sv.get((k // 3) * int(S["save"]), 0.0) + q
+        extra = _conv(extra, sv)
+    if pos in DC_THRESHOLD and S["dc"][pos]:
+        pd = clamp(ft["dc_hit"] * P["dfm"] ** 0.25, 0, 0.95)
+        extra = _conv(extra, {0: 1 - pd, int(S["dc"][pos]): pd})
+    b60_0, b60_1 = attack(asm, pc60)            # startspelare 60+: bonus beror på om nollan hölls
+    blt = attack(asm, 0.0)[0]                   # startspelare under 60 min: ingen nolla
+    b60_0, blt = _conv(b60_0, extra), _conv(blt, extra)
+    b60_1 = _conv(b60_1, extra) if b60_1 is not None else b60_0
+    cs_pts, gc_pts = int(S["cs"][pos]), int(S["gc"][pos])
+    conc, short = {}, {}                        # insläppta mål: nolla bara med 60+ min, avdrag oavsett
+    for k in range(1, 7):
+        q = pois(lam, k) if k < 6 else max(0.0, 1 - sum(pois(lam, j) for j in range(6)))
+        conc[gc_pts * (k // 2)] = conc.get(gc_pts * (k // 2), 0.0) + q
+    short = dict(conc)
+    short[0] = short.get(0, 0.0) + pc60
+    d60 = {}
+    for pt, q in _conv(b60_1, {cs_pts: pc60}).items():        # nolla hållen
+        d60[pt] = d60.get(pt, 0.0) + q
+    for pt, q in _conv(b60_0, conc).items():                  # minst ett insläppt
+        d60[pt] = d60.get(pt, 0.0) + q
+    d60 = _conv(d60, {int(S["long"]): 1.0})
+    dlt = _conv(_conv(blt, short), {int(S["short"]): 1.0})
+    dsub = _conv(attack(SUB_MINUTES)[0], {int(S["short"]): 1.0})
+    q_sub = (1 - ps) * psub
+    q0 = max(0.0, 1 - ps - q_sub)
+    return _mix([(q0, {0: 1.0}), (q_sub, dsub), (ps * p60, d60), (ps * (1 - p60), dlt)])
+
+
+def dist_summary(d):
+    """Median, P10, P90, chans till 10+, chans till minst 2 p och snitt för en fördelning."""
+    tot = sum(d.values()) or 1.0
+    xs = sorted(d)
+    acc, q = 0.0, {}
+    for x in xs:
+        acc += d[x] / tot
+        for name, lvl in (("p10", 0.10), ("med", 0.50), ("p90", 0.90)):
+            if name not in q and acc >= lvl - 1e-9:
+                q[name] = x
+    q["p10plus"] = sum(p for x, p in d.items() if x >= 10) / tot
+    q["p2plus"] = sum(p for x, p in d.items() if x >= 2) / tot
+    q["mean"] = sum(x * p for x, p in d.items()) / tot
+    q["var"] = sum((x - q["mean"]) ** 2 * p for x, p in d.items()) / tot
+    return q
+
+
+def player_type(q):
+    """Säker / Säker + tak / Tak / Chansning / tomt, från nästa omgångs fördelning (beskrivande, påverkar inte xP)."""
+    safe_, top = q["p2plus"] >= SAFE_P2, q["p10plus"] >= TOP_P10
+    if safe_ and top:
+        return "Säker + tak"
+    if safe_:
+        return "Säker"
+    if top:
+        return "Tak"
+    if q["p2plus"] < GAMBLE_P2 and q["p10plus"] >= GAMBLE_P10:
+        return "Chansning"
+    return ""
+
+
+def rate_points(D, i):
+    """Osäkerhet i spelarens takt som en Gamma-fördelning (snitt 1). Formparametern k = antal förväntade mål och
+    assist i underlaget (egna minuter + krympningens låtsasminuter): så ser osäkerheten ut för en Poisson-takt som
+    skattats från k händelser. Lite underlag = stor osäkerhet. Plus variationen mellan matcher (MATCH_K). Begränsad till 1-64."""
+    ft = D.feat[i]
+    k = max(1e-6, (ft["xg90"] + ft["xa90"]) * ft.get("n90", 0.0))
+    if MATCH_K > 0:            # två oberoende faktorer med snitt 1: varianserna (1/k) läggs ihop
+        k = 1 / (1 / k + 1 / MATCH_K)
+    k = clamp(k, RATE_K_STEPS[0], RATE_K_STEPS[-1])
+    k = min(RATE_K_STEPS, key=lambda x: abs(x - k))
+    cache = D.__dict__.setdefault("_rate_cache", {})
+    if k not in cache:
+        cache[k] = rate_multipliers(k)
+    return cache[k]
+
+
+def uncertainty(D):
+    """Poängfördelning per spelare och omgång (och för hela perioden) för truppen och spelare med minst
+    DIST_MIN_XP xP. Tillgänglighet och avstängningsrisk blandas in som chans till 0 p.
+    FPL:s ep_next (15 % av nästa omgångs xP) och SquadPilot ingår inte i fördelningen."""
+    D.unc, D.unc_h = {gw: {} for gw in D.gws}, {}
+    who = [i for i in D.players if i in D.squad or D.xp_h.get(i, 0) >= DIST_MIN_XP]
+    for i in who:
+        team, p = D.club[i], D.players[i]
+        hd = {0: 1.0}
+        for k, gw in enumerate(D.gws):
+            rs = D.rest[team][gw]
+            d = {0: 1.0}
+            for n, (o, h, df) in enumerate(D.fix[team][gw]):
+                P = fixture_params(D, i, o, h, df, rs[n] if n < len(rs) else 7.0)
+                d = _conv(d, fixture_dist(D, i, P))
+            a = availability(D, p, gw, k) * D.ban_ok.get(i, {}).get(gw, 1.0)
+            d = _mix([(a, d), (1 - a, {0: 1.0})])
+            D.unc[gw][i] = dist_summary(d)
+            hd = _conv(hd, d)
+        D.unc_h[i] = dist_summary(hd)
+    gw0 = D.gws[0]
+    D.ptype = {i: player_type(D.unc[gw0][i]) for i in D.unc[gw0]}
+    st = [q for i, q in D.unc[gw0].items() if q["mean"] >= 2]
+    if st:
+        D.unc_ratio = sum(q["var"] for q in st) / sum(q["mean"] for q in st)
+        print(f"  Osäkerhet: {len(who)} spelare. Varians/xP = {D.unc_ratio:.2f} (övre gräns från FPL-utfall runt "
+              f"säsongssnittet: {SIM_SCALE:.2f}; backtest av P10/P90 och 10+: BACKTEST.md)")
+
+
+YC_RULES = ((19, 5, 1), (32, 10, 2))   # gula kort t.o.m. lagets matchnummer: antal -> avstängning i så många matcher
 
 
 def price_trend(D, i):
@@ -1471,11 +1961,14 @@ def price_trend(D, i):
 
 
 def card_bans(D):
-    """Spelare ett gult kort från avstängning: xP i omgångarna efter sänks med risken att kortet kommer."""
+    """Spelare ett gult kort från avstängning: xP i omgångarna efter sänks med risken att kortet kommer.
+    Gränsen (19 resp. 32) gäller lagets matchnummer i ligan, inte omgångsnumret. Blanka omgångar räknas inte."""
     D.yc_risk, D.ban_ok = {}, {}
     for i, p in D.players.items():
         yc = int(f(p.get("yellow_cards")))
-        rule = next(((cut, n, ban) for cut, n, ban in YC_RULES if D.next_gw <= cut and yc == n - 1), None)
+        team = D.club[i]
+        played = D.team_played.get(team, 0)              # lagets avslutade ligamatcher
+        rule = next(((cut, n, ban) for cut, n, ban in YC_RULES if played < cut and yc == n - 1), None)
         if not rule:
             continue
         cut, n, ban = rule
@@ -1483,11 +1976,16 @@ def card_bans(D):
         em = ft["pstart"] * ft["asm"] + (1 - ft["pstart"]) * ft["psub"] * 22.0
         banned = {g: 0.0 for g in D.gws}
         notyet, total = 1.0, 0.0
+        before = played                                   # matcher lagets spelat före omgången
         for k, gw in enumerate(D.gws):
-            if gw > cut:
+            if before >= cut:
                 break
-            nfx = len(D.fix[D.club[i]][gw])
-            pb = notyet * (1 - math.exp(-ft["yc90"] * em / 90 * nfx))
+            nfx = len(D.fix[team][gw])
+            inside = min(nfx, cut - before)               # lagets matcher i omgången som ligger inom gränsen
+            before += nfx
+            if inside <= 0:
+                continue
+            pb = notyet * (1 - math.exp(-ft["yc90"] * em / 90 * inside))
             notyet -= pb
             total += pb
             for j in range(k + 1, min(k + 1 + ban, len(D.gws))):
@@ -1552,6 +2050,7 @@ def project(D):
     D.rest = {t: rest_days(D, t) for t in D.teams}
     D.xp = {gw: {} for gw in D.gws}
     D.detail = {}
+    D.parts = {gw: {} for gw in D.gws}        # xP uppdelat per spelare och omgång (före tillgänglighet)
     D.team_lam = {t: {} for t in D.teams}
     for t in D.teams:
         for gw in D.gws:
@@ -1560,16 +2059,17 @@ def project(D):
         team = D.club[i]
         for k, gw in enumerate(D.gws):
             fx = D.fix[team][gw]
-            det = {} if k == 0 else None
+            det = {}
             rs = D.rest[team][gw]
             tot = sum(fixture_points(D, i, o, h, d, det, rs[n] if n < len(rs) else 7.0) for n, (o, h, d) in enumerate(fx))
             a = availability(D, p, gw, k)
             tot *= a
+            det["_avail"] = a
+            D.parts[gw][i] = det
             if k == 0:
                 if fx:
                     tot = (1 - EP_BLEND) * tot + EP_BLEND * f(p.get("ep_next"))
-                D.detail[i] = det or {}
-                D.detail[i]["_avail"] = a
+                D.detail[i] = det
             D.xp[gw][i] = round(tot, 3)
     card_bans(D)
     safe(cs_check, D)
@@ -1584,6 +2084,8 @@ def project(D):
             else:
                 D.p0[gw][i] = clamp(1 - availability(D, p, gw, k) * plays * D.ban_ok.get(i, {}).get(gw, 1.0), 0, 1)
     D.xp_h = {i: sum(D.xp[gw][i] for gw in D.gws) for i in D.players}
+    D.unc, D.unc_h, D.ptype = {gw: {} for gw in D.gws}, {}, {}
+    safe(uncertainty, D)
     blend_squadpilot(D)
 
 # ======================================================================= ligan och difs
@@ -1788,20 +2290,105 @@ def best_xi(ids, tab):
     return xi, bench, order[0], order[1]
 
 
+def formation_ok(ids):
+    """Laglig elva: 1 MV, 3-5 FÖR, 2-5 MIT, 1-3 ANF (samma gränser som FPL)."""
+    c = {1: 0, 2: 0, 3: 0, 4: 0}
+    for i in ids:
+        c[POS[i]] += 1
+    return c[1] == 1 and 3 <= c[2] <= 5 and 2 <= c[3] <= 5 and 1 <= c[4] <= 3
+
+
 def bench_cover(xi, bench, pts, p0):
-    """Förväntade inhoppspoäng: en startspelare som inte spelar byts mot första bänkspelaren som passar
-    (målvakt mot målvakt). Den mest osäkra startspelaren får första bänkplatsen osv."""
+    """Förväntade inhoppspoäng, som FPL:s automatiska byten: en startspelare som inte spelar byts mot första
+    bänkspelaren i bänkordningen som ger en laglig elva (målvakt mot målvakt). Den mest osäkra startspelaren
+    byts först."""
     if not p0:
         return 0.0
-    gk = [b for b in bench if POS[b] == 1]
-    out = [b for b in bench if POS[b] != 1]
+    field, left = list(xi), list(bench)
     v = 0.0
     risky = sorted((i for i in xi if p0.get(i, 0) > 0.02), key=lambda i: -p0[i])
-    for i in risky:
-        lst = gk if POS[i] == 1 else out
-        if lst:
-            v += p0[i] * pts[lst.pop(0)]
+    for o in risky:
+        gk = POS[o] == 1
+        for b in left:
+            if (POS[b] == 1) != gk:
+                continue
+            new = [x for x in field if x != o] + [b]
+            if gk or formation_ok(new):
+                field = new
+                left.remove(b)
+                v += p0[o] * pts[b]
+                break
     return v
+
+
+AUTOSUB_MAX_UNC = 8    # så många osäkra spelare (av 15) räknas exakt, 2^8 = 256 scenarier; övriga räknas med sitt snitt
+
+
+def autosub_exact(xi, bench, pts, p0):
+    """Förväntade poäng för elvan med FPL:s automatiska byten, räknat exakt över scenarier (utan kapten):
+    - flera startspelare kan utebli samtidigt, och bänkspelare kan också utebli (då tas nästa i bänkordningen)
+    - målvakt byts bara mot bänkens målvakt; utespelare byts i bänkordning bara om elvan blir laglig
+    - startspelare behandlas i ordningen MV, FÖR, MIT, ANF (som FPL)
+    pts = xP (inklusive risken att inte spela), p0 = chans att inte spela alls. Spelarna antas oberoende."""
+    p0 = p0 or {}
+    players = list(xi) + list(bench)
+    q = {i: clamp(p0.get(i, 0.0), 0.0, 1.0) for i in players}
+    unc = sorted((i for i in players if 0.01 < q[i] < 0.999), key=lambda i: -q[i])[:AUTOSUB_MAX_UNC]
+    out_always = {i for i in players if q[i] >= 0.999}
+    cond = {i: (pts[i] / (1 - q[i]) if i in unc else pts[i]) for i in players}   # poäng givet att han spelar
+    xi_order = sorted(xi, key=lambda i: POS[i])
+    gk_bench = [b for b in bench if POS[b] == 1]
+    out_bench = [b for b in bench if POS[b] != 1]
+    total = 0.0
+    n = len(unc)
+    for mask in range(1 << n):
+        pr = 1.0
+        absent = set(out_always)
+        for k, i in enumerate(unc):
+            if mask >> k & 1:
+                absent.add(i)
+                pr *= q[i]
+            else:
+                pr *= 1 - q[i]
+        if pr < 1e-9:
+            continue
+        field = [i for i in xi_order if i not in absent]
+        used = set()
+        for o in xi_order:
+            if o not in absent:
+                continue
+            pool = gk_bench if POS[o] == 1 else out_bench
+            for b in pool:
+                if b in absent or b in used:
+                    continue
+                if POS[o] == 1 or _formation_possible(field + [b]):
+                    field.append(b)
+                    used.add(b)
+                    break
+        total += pr * sum(cond[i] for i in field)
+    return total
+
+
+def _formation_possible(field):
+    """Ett inhopp godkänns om elvan kan bli laglig: inga positioner över max (5 FÖR, 5 MIT, 3 ANF) och
+    minimikraven (3 FÖR, 2 MIT, 1 ANF) går fortfarande att nå med de platser som är kvar."""
+    c = {1: 0, 2: 0, 3: 0, 4: 0}
+    for i in field:
+        c[POS[i]] += 1
+    if c[2] > 5 or c[3] > 5 or c[4] > 3 or c[1] > 1:
+        return False
+    need = max(0, 3 - c[2]) + max(0, 2 - c[3]) + max(0, 1 - c[4])
+    open_slots = 11 - len(field)
+    return need <= open_slots
+
+
+def captain_exact(cap, vice, pts, p0):
+    """Kaptenens extra poäng: kaptenen om han spelar, annars vicekaptenen om han spelar (FPL:s regel)."""
+    p0 = p0 or {}
+    qc, qv = clamp(p0.get(cap, 0.0), 0, 1), clamp(p0.get(vice, 0.0), 0, 1)
+    cc = pts[cap] / (1 - qc) if qc < 0.999 else 0.0
+    cv = pts[vice] / (1 - qv) if qv < 0.999 else 0.0
+    return (1 - qc) * cc + qc * (1 - qv) * cv
 
 
 def gw_points(ids, sel, pts, chip=None, p0=None):
@@ -2014,12 +2601,14 @@ def pair_moves(D, before, after):
 
 
 def move_cost(D, ft, used):
-    """Vad nästa byte kostar: minuspoäng om de fria är slut, annars värdet av att spara bytet."""
+    """Vad nästa byte kostar: minuspoäng om de fria är slut, annars värdet av att spara bytet. Värdet avtar med
+    antalet sparade byten: att gå från 1 till 2 fria är värt mest, att gå från 4 till 5 minst."""
     if used >= ft:
-        return 4 + HIT_BUFFER
-    if ft - used + 1 > D.max_ft:      # byte som annars skulle gå förlorat
+        return HIT_COST + HIT_BUFFER
+    n_next = ft - used + 1            # fria byten nästa omgång om det här bytet sparas
+    if n_next > D.max_ft:             # byte som annars skulle gå förlorat
         return 0.0
-    return ROLL_VALUE
+    return ROLL_VALUE * ROLL_DECAY ** max(0, n_next - 2)
 
 
 def simulate(D, ft, bank, chips_at, avoid):
@@ -2041,7 +2630,7 @@ def simulate(D, ft, bank, chips_at, avoid):
             play = fh
         else:
             used, moves = 0, []
-            while used < ft + 1 and used < 4:
+            while used < 15:              # ingen godtycklig gräns: så länge nettovinsten är positiv (högst hela truppen)
                 b1, b2 = search_moves(D, squad, bank, sell, k, avoid=avoid)
                 c1 = move_cost(D, ft, used)
                 c2 = c1 + move_cost(D, ft, used + 1)
@@ -2065,20 +2654,89 @@ def simulate(D, ft, bank, chips_at, avoid):
             step.update(moves=moves, hits=hits)
             ft = min(D.max_ft, max(0, ft - used) + 1)
             play = squad
-        xp = D.xp[gw]
-        xi, bench, _, _ = best_xi(play, xp)
-        cap, vice = pick_captain(D, xi, xp, safe=(chip == "3xc"))
-        pts = sum(xp[i] for i in xi) + xp[cap] * (2 if chip == "3xc" else 1)
-        if chip == "bboost":
-            pts += sum(xp[i] for i in bench)
-        else:
-            pts += bench_cover(xi, bench, xp, D.p0[gw])
+        xp, sel = D.xp[gw], D.val[gw]
+        xi, bench, _, _ = best_xi(play, sel)          # plan B/C väljer elva och kapten på sina egna värden
+        cap, vice = pick_captain(D, xi, sel, safe=(chip == "3xc"))
+        base = autosub_exact(xi, bench, xp, D.p0[gw])  # elvan + automatiska byten, exakt
+        capb = captain_exact(cap, vice, xp, D.p0[gw])  # kaptenens extra poäng, vicekaptenen om han inte spelar
+        all15 = sum(xp[i] for i in xi + bench)
+        pts = (all15 if chip == "bboost" else base) + capb * (2 if chip == "3xc" else 1)
+        order = sorted(xi, key=lambda i: -xp[i])
+        safe_cap = captain_exact(order[0], order[1], xp, D.p0[gw])
         step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(play),
-                    pts=pts - 4 * step["hits"], bench_pts=sum(xp[i] for i in bench),
-                    cap_pts=xp[cap], safe_cap_pts=max(xp[i] for i in xi))
+                    pts=pts - HIT_COST * step["hits"], bench_pts=sum(xp[i] for i in bench),
+                    bb_extra=all15 - base,             # Bench Boost: bara det som inte redan kommer via automatiska byten
+                    autosub_pts=base - sum(xp[i] for i in xi),
+                    cap_pts=capb, safe_cap_pts=safe_cap)
         step["ft_after"] = ft
         plan.append(step)
     return plan
+
+
+# ======================================================================= tre planer (A, B, C)
+
+RISK_B = 0.06          # plan B: avdrag per poäng² varians (medel-varians). Ett val av hur försiktig planen ska vara,
+                       # inte en skattning: kan inte kalibreras, bara visas tydligt
+UP_C = 0.35            # plan C: andel av taket över snittet (P90 − xP) som räknas, gånger (1 − ägande i ligan)
+PLAN_INFO = {"A": ("Högst xP", "Flest förväntade poäng."),
+             "B": ("Riskjusterad", "Straffar spelare med stor spridning (rotation, skaderisk, allt-eller-inget)."),
+             "C": ("Uppsida", "Värderar tak hos spelare som få i ligan har: för att klättra.")}
+
+
+def player_var(D, gw, i):
+    """Varians för spelarens poäng i omgången: från poängfördelningen om den finns, annars varians/xP-kvoten."""
+    q = D.unc.get(gw, {}).get(i)
+    if q:
+        return q["var"]
+    return getattr(D, "unc_ratio", SIM_SCALE) * max(D.xp[gw].get(i, 0.0), 0.0)
+
+
+def player_p90(D, gw, i):
+    q = D.unc.get(gw, {}).get(i)
+    if q:
+        return float(q["p90"])
+    return D.xp[gw].get(i, 0.0) + 1.2816 * math.sqrt(player_var(D, gw, i))
+
+
+def variant_values(D, kind):
+    """Urvalsvärden för plan B och C (planens poäng räknas alltid i vanlig xP)."""
+    out = {}
+    for gw in D.gws:
+        xp = D.xp[gw]
+        if kind == "B":
+            out[gw] = {i: v - RISK_B * player_var(D, gw, i) for i, v in xp.items()}
+        else:
+            out[gw] = {i: v + UP_C * max(0.0, player_p90(D, gw, i) - v) * (1 - min(eo_of(D, i), 1.0))
+                       for i, v in xp.items()}
+    return out
+
+
+def team_spread(D, step):
+    """Spridning för lagets poäng i omgången (normalapproximation): sd, golv (P10), tak (P90) och snittägande i ligan."""
+    gw = step["gw"]
+    var = sum(player_var(D, gw, i) for i in step["xi"]) + 3 * player_var(D, gw, step["cap"])   # kaptenen räknas dubbelt
+    if step["chip"] == "3xc":
+        var += 5 * player_var(D, gw, step["cap"])
+    if step["chip"] == "bboost":
+        var += sum(player_var(D, gw, i) for i in step["bench"])
+    sd = math.sqrt(max(var, 0.0))
+    eo = sum(min(eo_of(D, i), 1.0) for i in step["xi"]) / 11
+    return {"sd": sd, "p10": step["pts"] - 1.2816 * sd, "p90": step["pts"] + 1.2816 * sd, "eo": eo}
+
+
+def plan_variants(D, ft, bank, chips_at, avoid, plan_a):
+    """Plan B och C med samma chips som plan A. Snabbsökningen används (solvern bara för A)."""
+    out = {"A": plan_a}
+    keep = D.val
+    for kind in ("B", "C"):
+        D.val = variant_values(D, kind)
+        try:
+            out[kind] = simulate(D, ft, bank, chips_at, avoid)
+        except Exception as e:
+            print(f"  ! plan {kind} kunde inte räknas ({e})")
+        finally:
+            D.val = keep
+    return out
 
 
 # ======================================================================= open-fpl-solver (valfri huvudmotor)
@@ -2140,7 +2798,8 @@ def solver_settings(D, ft, bank, chips_at, avoid, vals=None):
         "datasource": SOLVER_NAME, "team_data": "json_string", "team_json": json.dumps(team), "team_id": D.team_id,
         "horizon": len(D.gws), "decay_base": 0.9,
         "ft_value_list": {"2": 2.0, "3": 1.6, "4": 1.3, "5": 1.1}, "ft_use_penalty": 0.2,
-        "hit_cost": 4, "weekly_hit_limit": 2, "hit_limit": 3, "no_transfer_last_gws": 0, "xmin_lb": 200,
+        # ingen godtycklig gräns för minuspoäng (fas 5): bara kostnaden HIT_COST per extra byte avgör
+        "hit_cost": HIT_COST, "weekly_hit_limit": 15, "hit_limit": 15 * len(D.gws), "no_transfer_last_gws": 0, "xmin_lb": 200,
         "chip_limits": chip_limits, "allowed_chip_gws": allowed, "use_wc": [], "use_bb": [], "use_fh": [], "use_tc": [],
         "num_iterations": 3, "iteration_criteria": "this_gw_transfer_in_out", "secs": 90, "gap": 0.005,
         "banned": list(avoid), "locked": [], "keep_top_ev_percent": 10, "ev_per_price_cutoff": 20,
@@ -2167,11 +2826,15 @@ def plan_from_squads(D, ft, bank, weeks):
             xi, bench, _, _ = best_xi(squad, xp)
         cap = w["cap"] if w["cap"] in xi else pick_captain(D, xi, xp)[0]
         vice = w["vice"] if w["vice"] in xi and w["vice"] != cap else max((i for i in xi if i != cap), key=lambda i: xp[i])
-        pts = sum(xp[i] for i in xi) + xp[cap] * (2 if chip == "3xc" else 1)
-        pts += sum(xp[i] for i in bench) if chip == "bboost" else bench_cover(xi, bench, xp, D.p0[gw])
+        base_p = autosub_exact(xi, bench, xp, D.p0[gw])
+        capb = captain_exact(cap, vice, xp, D.p0[gw])
+        all15 = sum(xp[i] for i in xi + bench)
+        pts = (all15 if chip == "bboost" else base_p) + capb * (2 if chip == "3xc" else 1)
+        order = sorted(xi, key=lambda i: -xp[i])
         bank = w.get("bank", bank)
-        step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(squad), pts=pts - 4 * hits,
-                    bench_pts=sum(xp[i] for i in bench), cap_pts=xp[cap], safe_cap_pts=max(xp[i] for i in xi))
+        step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(squad), pts=pts - HIT_COST * hits,
+                    bench_pts=sum(xp[i] for i in bench), bb_extra=all15 - base_p, autosub_pts=base_p - sum(xp[i] for i in xi),
+                    cap_pts=capb, safe_cap_pts=captain_exact(order[0], order[1], xp, D.p0[gw]))
         if chip in ("wildcard", "freehit"):
             ft_next = ft
         else:
@@ -2254,7 +2917,7 @@ def chip_values(D, plan, avoid):
     for k, st in enumerate(plan):
         gw = st["gw"]
         xp = D.xp[gw]
-        vals["bboost"][gw] = st["bench_pts"]
+        vals["bboost"][gw] = st.get("bb_extra", st["bench_pts"])    # utöver normala automatiska byten
         vals["3xc"][gw] = st["safe_cap_pts"]
         base_pts = gw_points(st["squad"], D.val[gw], xp, p0=D.p0[gw])
         sell = {i: D.sell.get(i, D.cost[i]) for i in st["squad"]}
@@ -2330,10 +2993,16 @@ def assign_chips(D, vals, far=None):
         g = best.get((it[0], it[1]))
         allv = {x: vals[it[0]].get(x, 0) for x in it[3]}
         allv.update({x: v for x, v in far.get(it[0], {}).items() if it[1] <= x <= it[2]})
-        top = max(allv, key=allv.get) if allv else None
+        ranked = sorted(allv, key=lambda x: -allv[x])
+        top = ranked[0] if ranked else None
+        second = ranked[1] if len(ranked) > 1 else None
+        val = vals[it[0]].get(g, 0) if g else None
         info.append({"chip": it[0], "start": it[1], "stop": it[2], "gw": g,
-                     "value": vals[it[0]].get(g, 0) if g else None,
+                     "value": val,
                      "best_gw": top, "best_val": allv.get(top) if top else None,
+                     "second_gw": second, "second_val": allv.get(second) if second else None,
+                     # alternativkostnad: vad chipet väntas ge om det sparas (0 om det går ut inom planen)
+                     "net": (val - it[4]) if g else None,
                      "expires": it[5], "reserve": it[4]})
     chips_at = {v: k[0] for k, v in best.items() if v is not None}
     return chips_at, info
@@ -2360,7 +3029,16 @@ def save_xp_history(D, plan):
                 "ours": r2(ours), "squadpilot": r2((getattr(D, "xp_sp", {}) or {}).get(gw, {})),
                 "fpl_ep": r2({i: f(p.get("ep_next")) for i, p in D.players.items()}),
                 "fpl_ep_this": r2({i: f(p.get("ep_this")) for i, p in D.players.items()}),
-                "blend": r2(D.xp[gw]), "sp_weight": round(getattr(D, "sp_weight", SP_W), 2) if getattr(D, "sp", None) else 0,
+                "blend": r2(D.xp[gw]),
+                # för backtest (fas 4): startchans, chans till 0 minuter, förväntade minuter, golv, tak och chans till 10+
+                "pstart": {str(i): round(d.get("_pstart", 0.0) * d.get("_avail", 1.0), 3)
+                           for i, d in getattr(D, "parts", {}).get(gw, {}).items() if d.get("_n")},
+                "p0": {str(i): round(v, 3) for i, v in getattr(D, "p0", {}).get(gw, {}).items() if v < 0.999},
+                "em": {str(i): round(d.get("_em", 0.0) * d.get("_avail", 1.0), 1)
+                       for i, d in getattr(D, "parts", {}).get(gw, {}).items() if d.get("_n")},
+                "unc": {str(i): [q["p10"], q["med"], q["p90"], round(q["p10plus"], 4)]
+                        for i, q in getattr(D, "unc", {}).get(gw, {}).items()},
+                "sp_weight": round(getattr(D, "sp_weight", SP_W), 2) if getattr(D, "sp", None) else 0,
                 "team_xp": round(st["pts"], 1), "xi": st["xi"], "cap": st["cap"]}
         with open(fp, "w") as fh:
             json.dump(data, fh)
@@ -2451,7 +3129,7 @@ def blend_weight(acc):
 
 # ======================================================================= ligasimulering
 
-SIM_SCALE = 2.3        # spridning: variansen för en spelares poäng ≈ 2.3 × hans xP (stämmer med FPL-data)
+SIM_SCALE = 2.3        # spridning: varians ≈ SIM_SCALE × xP. Kalibrerad (tools/kalibrera.py, 3,44 i kalibrering.json)
 SIM_RUNS = 2000
 SIM_SHRINK = 0.6       # andel av skillnaden mot positionssnittet som modellen "vet" inom planperioden
 SIM_SHRINK_LATE = 0.3  # efter planperioden: alla lag byter, skador läker - skillnaderna krymper mer
@@ -2770,16 +3448,66 @@ font-size:16px;font-weight:700;letter-spacing:.06em;cursor:pointer;transition:tr
 .segin:focus-visible~.seg{outline:2px solid var(--acc);outline-offset:2px}
 .pp{display:none}
 #pos1:checked~.posw .pp1,#pos2:checked~.posw .pp2,#pos3:checked~.posw .pp3,#pos4:checked~.posw .pp4{display:block}
-.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(3,1fr);
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(5,1fr);
 padding:0 max(8px,env(safe-area-inset-left)) env(safe-area-inset-bottom);background:rgba(11,15,12,.94);
 -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-top:1px solid var(--line)}
-.tabbar a{display:flex;align-items:center;justify-content:center;height:var(--tabh);text-decoration:none;font-size:17px;font-weight:700;
-letter-spacing:.06em;text-transform:uppercase;color:var(--muted);transition:color .15s,transform .12s}
+.tabbar a{display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;height:var(--tabh);text-decoration:none;font-size:11.5px;font-weight:700;
+letter-spacing:.03em;text-transform:uppercase;color:var(--muted);transition:color .15s,transform .12s;min-width:0}
+.tabbar svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tabbar span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .tabbar a.on{color:var(--chalk)}
-.tabline{position:absolute;top:-1px;left:0;height:3px;width:calc(100% / 3);background:var(--acc);transform:translateX(calc(var(--ti,0) * 100%));transition:transform .25s cubic-bezier(.2,.7,.2,1);display:none}
+.tabline{position:absolute;top:-1px;left:0;height:3px;width:20%;background:var(--acc);transform:translateX(calc(var(--ti,0) * 100%));transition:transform .25s cubic-bezier(.2,.7,.2,1);display:none}
 .js .tabline{display:block}
 a.tile:active,.tabbar a:active,summary:active,.seg label:active,.list .it:active,.card:active{transform:scale(.97)}
 @media (hover:hover){a.tile:hover,.card:hover{transform:translateY(-2px);border-color:#35503c}summary:hover{background:rgba(255,255,255,.03)}.tabbar a:hover{color:var(--chalk)}}
+.jsonly{display:none}.js .jsonly{display:block}.js .nojs,.js .nojs-msg{display:none}.allpp .pp{display:block}
+.pl,.p[data-id]{cursor:pointer}.p[data-id]:focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-radius:6px}
+@media (hover:hover){.pl:hover{text-decoration:underline}}
+.jsonly .card:active,.jsonly .card:hover{transform:none}
+.list .it>div:first-child{flex:1}
+.list .it.sold>div:first-child>b{text-decoration:line-through;color:var(--muted)}.list .it.dim{opacity:.55}
+.inp{display:block;width:100%;min-height:44px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;color:var(--chalk);font-size:16px;padding:0 12px;font-family:inherit}
+select.inp{-webkit-appearance:none;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 18px) 19px,calc(100% - 13px) 19px;background-size:5px 5px;background-repeat:no-repeat;padding-right:30px}
+.inp:focus{outline:2px solid var(--acc);outline-offset:1px}
+.lbl2{display:block;font-size:var(--t-s);color:var(--muted);margin:10px 2px 4px}.lbl2 b{color:var(--chalk)}
+.ctl2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}.ctl2>div{min-width:0}
+.rng{display:block;width:100%;height:44px;margin:0;accent-color:var(--acc)}
+.seg2{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;margin-top:10px}
+.seg2 button,.sbtn,.cmp,.dlg .x{font-family:var(--disp);cursor:pointer;color:var(--chalk);border:1px solid var(--line);background:var(--surface-2);transition:transform .12s,background .15s}
+.seg2 button{min-height:44px;border-radius:8px;font-size:15px;font-weight:700;letter-spacing:.05em}
+.seg2 button.on{background:var(--acc);color:#06140c;border-color:var(--acc)}
+.sbtn{min-height:44px;min-width:66px;padding:0 12px;border-radius:10px;font-size:14px;font-weight:700;letter-spacing:.05em;text-transform:uppercase}
+.sbtn.buy{display:block;margin:4px 0 0 auto;background:var(--acc);color:#06140c;border-color:var(--acc)}.sbtn:disabled{opacity:.3;cursor:default}
+.cmp{flex:none;width:44px;height:44px;border-radius:10px;font-size:20px;font-weight:800}.cmp.on{background:var(--acc);color:#06140c;border-color:var(--acc)}
+.seg2 button:active,.sbtn:active,.cmp:active{transform:scale(.95)}
+.btnrow{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}.btnrow .btn{flex:1 1 140px}
+.netto{margin-top:8px;font-weight:700}.tbl tr.tot td{font-weight:800;border-top:2px solid var(--line)}.tbl tr.bn td{border-top:2px solid var(--muted)}
+.wide{width:100%;margin-top:8px}.btn[hidden]{display:none}
+.fxr{display:flex;gap:3px;margin-top:5px}.fxr .f{min-width:36px;padding:2px 4px}
+.tbl td .f{display:inline-block;min-width:36px;margin-right:2px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+.cmph{display:flex;justify-content:space-between;align-items:center;gap:10px}.cmph h3{margin:0}
+.subnav{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:6px -14px 4px;padding:6px 14px;position:sticky;top:0;z-index:6;background:var(--bg)}
+.subnav::-webkit-scrollbar{display:none}
+.subnav a{flex:none;min-height:44px;display:flex;align-items:center;padding:0 15px;border:1px solid var(--line);border-radius:22px;text-decoration:none;font-size:14px;font-weight:650;background:var(--surface)}
+#analys .seg{position:static}
+#a-liga,#a-chips,#a-difs,#a-fx,#a-acc,#a-stat,#a-src{scroll-margin-top:64px}
+.t-ok{background:#174a2c;color:#bff5d4}.t-bad{background:#5a1a1a;color:#ffd0d0}
+.srct td{white-space:normal}.srct td .s{display:block}
+[data-ago]:after{content:" (" attr(data-ago) ")";color:var(--muted)}
+.dlg{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.62);display:flex;align-items:flex-end;justify-content:center}
+.dlg[hidden]{display:none}
+.dlg-in{background:var(--bg);border:1px solid var(--line);border-bottom:0;border-radius:18px 18px 0 0;width:100%;max-width:640px;max-height:90vh;overflow-y:auto;-webkit-overflow-scrolling:touch;
+padding:16px 14px calc(18px + env(safe-area-inset-bottom));animation:sheet .24s cubic-bezier(.2,.7,.2,1)}
+@keyframes sheet{from{transform:translateY(30px);opacity:0}to{transform:none;opacity:1}}
+.modal body{overflow:hidden}
+.dlg-h{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}.dlg-h h2{margin:0;display:block}
+.dlg .x{flex:none;width:44px;height:44px;border-radius:10px;font-size:26px;line-height:1}
+.dlg .meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chart{display:block;width:100%;height:auto;margin-top:6px}
+.chart .ax,.chart .grid{stroke:var(--line);stroke-width:1}.chart .b0{fill:#4a564d}.chart .b1{fill:var(--acc)}
+.chart text{fill:var(--muted);font-size:10px;text-anchor:middle;font-family:-apple-system,system-ui,sans-serif}.chart .v{fill:var(--chalk)}
+.chart .yl{text-anchor:end}.chart .wh{stroke:var(--flood);stroke-width:2}.chart .sep{stroke:var(--muted);stroke-dasharray:3 3}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before,*:after{animation:none !important;transition:none !important}.js .bar i{width:var(--w,0)}}
 @media (max-width:360px){.top h1{font-size:26px}.kpi b{font-size:22px}.gw{flex-basis:92%}.p .n{font-size:11px}.lt>summary,.lt-h{grid-template-columns:26px 1fr 46px 64px}}
 @media (min-width:900px){main{max-width:720px}.top-in{max-width:692px}.tabbar{left:50%;right:auto;width:720px;transform:translateX(-50%);border:1px solid var(--line);border-bottom:0;border-radius:14px 14px 0 0}}
@@ -2788,7 +3516,7 @@ a.tile:active,.tabbar a:active,summary:active,.seg label:active,.list .it:active
 JS = r"""
 (function(){
 var d=document,root=d.documentElement;root.classList.add('js');
-var tabs=['lag','liga','stats'],cur=null;
+var tabs=['ov','lag','byten','spelare','analys'],cur=null,inited={};
 var links=[].slice.call(d.querySelectorAll('.tabbar a')),line=d.querySelector('.tabline');
 function countUp(el){var to=parseFloat(el.getAttribute('data-count'));if(isNaN(to))return;var suf=el.getAttribute('data-suffix')||'';
  var dec=(el.getAttribute('data-count').split('.')[1]||'').length,t0=null;
@@ -2796,29 +3524,264 @@ function countUp(el){var to=parseFloat(el.getAttribute('data-count'));if(isNaN(t
  function step(t){if(!t0)t0=t;var p=Math.min(1,(t-t0)/600),e=1-Math.pow(1-p,3);el.textContent=(to*e).toFixed(dec)+suf;if(p<1)requestAnimationFrame(step);}
  requestAnimationFrame(step);}
 function show(id,anchor){
- if(tabs.indexOf(id)<0)id='lag';
+ if(tabs.indexOf(id)<0)id='ov';
  var old=cur;cur=id;
+ if(!inited[id]&&APP[id]){inited[id]=1;try{APP[id]();}catch(e){var c=d.getElementById(id);if(c)c.insertAdjacentHTML('afterbegin','<div class="warn">Kunde inte visa den här delen ('+String(e).slice(0,80)+').</div>');}}
  tabs.forEach(function(t,k){var s=d.getElementById(t);if(!s)return;s.classList.remove('from-l','from-r');
   if(t===id){s.classList.add('on');if(old){s.classList.add(tabs.indexOf(old)<k?'from-r':'from-l');}
    if(!s.classList.contains('seen')){[].forEach.call(s.querySelectorAll('[data-count]'),countUp);setTimeout(function(){s.classList.add('seen');},30);}}
   else s.classList.remove('on');});
  links.forEach(function(a,k){var on=a.getAttribute('data-t')===id;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');if(on&&line)line.style.setProperty('--ti',k);});
  if(anchor){var el=d.getElementById(anchor);if(el){setTimeout(function(){el.scrollIntoView({block:'start'});},10);}}
- else setTimeout(function(){window.scrollTo(0,0);},0);
+ else setTimeout(function(){window.scrollTo({top:0,left:0,behavior:'instant'});},0);
 }
-function route(){var h=(location.hash||'#lag').slice(1),el=d.getElementById(h);
- if(tabs.indexOf(h)>=0)show(h);else if(el){var t=el.closest('.tab');show(t?t.id:'lag',h);}else show('lag');}
-window.addEventListener('hashchange',route);route();
+function route(){var h=(location.hash||'#ov').slice(1),el=h?d.getElementById(h):null;
+ if(tabs.indexOf(h)>=0)show(h);else if(el){var t=el.closest('.tab');show(t?t.id:'ov',h);}else show('ov');}
 function rel(ms){var m=Math.round(ms/60000);if(m<1)return'nyss';if(m<60)return'för '+m+' min sedan';
  var h=Math.round(m/60);if(h<48)return'för '+h+' h sedan';return'för '+Math.round(h/24)+' dagar sedan';}
 function tick(){
  var t=d.querySelector('[data-ts]');if(t)t.textContent='uppdaterad '+rel(Date.now()-Date.parse(t.getAttribute('data-ts')));
+ [].forEach.call(d.querySelectorAll('[data-rel]'),function(e){var ms=Date.now()-Date.parse(e.getAttribute('data-rel'));if(!isNaN(ms))e.title=rel(ms);e.setAttribute('data-ago',rel(ms));});
  var dl=d.querySelector('[data-dl]'),c=d.querySelector('[data-cd]');
  if(dl&&c){var s=(Date.parse(dl.getAttribute('data-dl'))-Date.now())/1000;
   dl.classList.toggle('soon',s>0&&s<86400);dl.classList.toggle('crit',s>0&&s<7200);
   if(s<=0)c.textContent='passerad';else{var dd=Math.floor(s/86400),hh=Math.floor(s%86400/3600),mm=Math.floor(s%3600/60);
   c.textContent='om '+(dd?dd+' d '+hh+' h':hh+' h '+mm+' min');}}
 }
+
+/* ------------------------------------------------------------------ data och hjälp */
+var P=null,PL={},G=[],NG=0,APP={};
+try{P=JSON.parse(d.getElementById('pdata').textContent);}catch(e){P=null;}
+if(P){G=P.gws;NG=G.length;P.pl.forEach(function(p){p.xh=sum(p.x);
+ p.z=p.z?p.z.map(function(v){return v/100;}):p.x.map(function(){return 0;});
+ var hh=p.h;p.h=[];if(hh)P.hg.forEach(function(g,k){if(hh[0][k]!=null)p.h.push([g,hh[0][k],hh[1][k]]);});
+ var ww=p.w;p.w={};if(ww)P.wk.forEach(function(k,n){if(ww[n])p.w[k]=ww[n];});
+ PL[p.i]=p;});}
+var POSN=['','MV','FÖR','MIT','ANF'],STN={d:'osäker',i:'skadad',s:'avstängd',u:'borta',n:'ej spelbar'};
+function h(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function sum(a){var s=0;for(var k=0;k<a.length;k++)s+=a[k];return s;}
+function mny(v){return '£'+(v/10).toFixed(1);}
+function f1(v){return (Math.round(v*10)/10).toFixed(1);}
+function sg(v,dec){dec=dec==null?1:dec;var c=v>0.05?'pos':v<-0.05?'neg':'mut';return '<span class="'+c+'">'+(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(dec)+'</span>';}
+function tsh(i){return P.teams[PL[i].t];}
+function stag(p){return p.st&&p.st!=='a'?'<span class="tag t-warn">'+h(STN[p.st]||p.st)+'</span>':'';}
+function fxt(t,k){var a=(P.fx[t]||[])[k]||[];if(!a.length)return '<span class="f d0">–</span>';
+ return a.map(function(f){return '<span class="f d'+f[2]+'">'+h(f[1]?f[0]:f[0].toLowerCase())+'</span>';}).join('');}
+function fxAvg(t){var s=0,n=0;for(var k=0;k<NG;k++){(P.fx[t][k]||[]).forEach(function(f){s+=f[2];n++;});}return n?s/n:9;}
+
+/* ------------------------------------------------------------------ lag: samma regler som Python (best_xi, automatiska byten, kapten) */
+function bestXI(ids,k){var by={1:[],2:[],3:[],4:[]};ids.forEach(function(i){by[PL[i].p].push(i);});
+ function ord(a,b){return PL[b].x[k]-PL[a].x[k];}
+ for(var q=1;q<=4;q++)by[q].sort(ord);
+ var xi=by[1].slice(0,1).concat(by[2].slice(0,3),by[3].slice(0,2),by[4].slice(0,1));
+ var rest=by[2].slice(3).concat(by[3].slice(2),by[4].slice(1)).sort(ord);
+ xi=xi.concat(rest.slice(0,4));var o=xi.slice().sort(ord);
+ return {xi:xi,bench:by[1].slice(1).concat(rest.slice(4)),cap:o[0],vice:o[1]};}
+function formOK(field){var c={1:0,2:0,3:0,4:0};field.forEach(function(i){c[PL[i].p]++;});
+ if(c[2]>5||c[3]>5||c[4]>3||c[1]>1)return false;
+ return Math.max(0,3-c[2])+Math.max(0,2-c[3])+Math.max(0,1-c[4])<=11-field.length;}
+function autosub(xi,bench,k){var all=xi.concat(bench),q={},cond={},inU={};
+ all.forEach(function(i){q[i]=Math.min(1,Math.max(0,PL[i].z[k]));});
+ var unc=all.filter(function(i){return q[i]>0.01&&q[i]<0.999;}).sort(function(a,b){return q[b]-q[a];}).slice(0,8);
+ unc.forEach(function(i){inU[i]=1;});
+ all.forEach(function(i){cond[i]=inU[i]?PL[i].x[k]/(1-q[i]):PL[i].x[k];});
+ var order=xi.slice().sort(function(a,b){return PL[a].p-PL[b].p;});
+ var gkb=bench.filter(function(b){return PL[b].p==1;}),ob=bench.filter(function(b){return PL[b].p!=1;});
+ var tot=0,n=unc.length;
+ for(var mask=0;mask<(1<<n);mask++){var pr=1,ab={};
+  all.forEach(function(i){if(q[i]>=0.999)ab[i]=1;});
+  for(var j=0;j<n;j++){if(mask>>j&1){ab[unc[j]]=1;pr*=q[unc[j]];}else pr*=1-q[unc[j]];}
+  if(pr<1e-9)continue;
+  var field=order.filter(function(i){return !ab[i];}),used={};
+  order.forEach(function(o){if(!ab[o])return;var pool=PL[o].p==1?gkb:ob;
+   for(var t=0;t<pool.length;t++){var b=pool[t];if(ab[b]||used[b])continue;
+    if(PL[o].p==1||formOK(field.concat([b]))){field.push(b);used[b]=1;break;}}});
+  var s=0;field.forEach(function(i){s+=cond[i];});tot+=pr*s;}
+ return tot;}
+function capx(c,v,k){var qc=PL[c].z[k],qv=PL[v].z[k],cc=qc<0.999?PL[c].x[k]/(1-qc):0,cv=qv<0.999?PL[v].x[k]/(1-qv):0;
+ return (1-qc)*cc+qc*(1-qv)*cv;}
+function teamRow(ids){var r=[];for(var k=0;k<NG;k++){var L=bestXI(ids,k);r.push(autosub(L.xi,L.bench,k)+capx(L.cap,L.vice,k));}return r;}
+
+/* ------------------------------------------------------------------ små diagram (inline-SVG) */
+function svgBars(p){var hist=p.h||[],W=340,H=120,pad=18,n=hist.length+NG,bw=(W-8)/Math.max(n,1);
+ var mx=4;hist.forEach(function(r){mx=Math.max(mx,r[1]);});p.x.forEach(function(v){mx=Math.max(mx,v);});
+ if(p.q)mx=Math.max(mx,p.q[2]);mx=Math.ceil(mx);
+ function y(v){return H-pad-(H-pad-16)*Math.max(v,0)/mx;}
+ var s='<svg class="chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Poäng senaste omgångarna och xP framåt">';
+ s+='<line x1="0" x2="'+W+'" y1="'+(H-pad)+'" y2="'+(H-pad)+'" class="ax"/>';
+ hist.forEach(function(r,k){var x=4+k*bw;s+='<rect x="'+(x+2)+'" y="'+y(r[1])+'" width="'+(bw-4)+'" height="'+(H-pad-y(r[1]))+'" class="b0"/>'+
+  '<text x="'+(x+bw/2)+'" y="'+(y(r[1])-3)+'" class="v">'+r[1]+'</text><text x="'+(x+bw/2)+'" y="'+(H-4)+'" class="l">'+r[0]+'</text>';});
+ p.x.forEach(function(v,k){var x=4+(hist.length+k)*bw;s+='<rect x="'+(x+2)+'" y="'+y(v)+'" width="'+(bw-4)+'" height="'+(H-pad-y(v))+'" class="b1"/>'+
+  '<text x="'+(x+bw/2)+'" y="'+(y(v)-3)+'" class="v">'+f1(v)+'</text><text x="'+(x+bw/2)+'" y="'+(H-4)+'" class="l">'+G[k]+'</text>';
+  if(k===0&&p.q){var cx=x+bw/2;s+='<line x1="'+cx+'" x2="'+cx+'" y1="'+y(p.q[2])+'" y2="'+y(p.q[0])+'" class="wh"/>'+
+   '<line x1="'+(cx-5)+'" x2="'+(cx+5)+'" y1="'+y(p.q[2])+'" y2="'+y(p.q[2])+'" class="wh"/><line x1="'+(cx-5)+'" x2="'+(cx+5)+'" y1="'+y(p.q[0])+'" y2="'+y(p.q[0])+'" class="wh"/>';}});
+ if(hist.length){var xs=4+hist.length*bw;s+='<line x1="'+xs+'" x2="'+xs+'" y1="6" y2="'+(H-pad)+'" class="sep"/>';}
+ return s+'</svg>';}
+var COLS=['#3cf28a','#ffd23f','#4cc3ff','#ff8a3d'];
+function svgLines(ids){var W=340,H=140,pl=26,pb=18,mx=2;ids.forEach(function(i){PL[i].x.forEach(function(v){mx=Math.max(mx,v);});});mx=Math.ceil(mx);
+ function X(k){return pl+(W-pl-10)*(NG>1?k/(NG-1):0.5);}function Y(v){return H-pb-(H-pb-8)*v/mx;}
+ var s='<svg class="chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="xP per omgång för valda spelare">';
+ [0,mx/2,mx].forEach(function(v){s+='<line x1="'+pl+'" x2="'+W+'" y1="'+Y(v)+'" y2="'+Y(v)+'" class="grid"/><text x="'+(pl-4)+'" y="'+(Y(v)+4)+'" class="yl">'+f1(v)+'</text>';});
+ G.forEach(function(g,k){s+='<text x="'+X(k)+'" y="'+(H-4)+'" class="l">'+g+'</text>';});
+ ids.forEach(function(i,n){var pts=PL[i].x.map(function(v,k){return X(k).toFixed(1)+','+Y(v).toFixed(1);}).join(' ');
+  s+='<polyline points="'+pts+'" fill="none" stroke="'+COLS[n]+'" stroke-width="2.5" stroke-linejoin="round"/>';
+  PL[i].x.forEach(function(v,k){s+='<circle cx="'+X(k)+'" cy="'+Y(v)+'" r="3" fill="'+COLS[n]+'"/>';});});
+ return s+'</svg>';}
+
+/* ------------------------------------------------------------------ spelardetalj */
+var dlg=d.getElementById('dlg'),lastFocus=null;
+function openP(id){var p=PL[id];if(!p||!dlg)return;lastFocus=d.activeElement;
+ var q=p.q,rows='';
+ for(var k=0;k<NG;k++){rows+='<tr><td>GW'+G[k]+'</td><td>'+fxt(p.t,k)+'</td><td class="r"><b>'+f1(p.x[k])+'</b></td><td class="r">'+p.m[k]+'</td><td class="r">'+Math.round(p.z[k]*100)+'%</td></tr>';}
+ var wn={'3':'Senaste 3','6':'Senaste 6','säsong':'Säsong','hemma':'Hemma','borta':'Borta'},wr='';
+ ['3','6','säsong','hemma','borta'].forEach(function(k){var w=p.w&&p.w[k];if(!w)return;
+  wr+='<tr><td>'+wn[k]+'</td><td class="r">'+w[0]+'</td><td class="r">'+w[1]+'</td><td class="r">'+w[2]+'</td><td class="r">'+w[3].toFixed(2)+'</td><td class="r">'+w[4].toFixed(2)+'</td>'+(p.p<4?'<td class="r">'+(w[5]||0).toFixed(1)+'</td>':'')+'</tr>';});
+ var pills='<span class="pill">Start <b>'+Math.round(p.ps*100)+'%</b></span><span class="pill">Min GW'+G[0]+' <b>'+p.m[0]+'</b></span>'+
+  (q?'<span class="pill">Golv–tak <b>'+q[0]+'–'+q[2]+'</b></span><span class="pill">10+ <b>'+Math.round(q[3]*100)+'%</b></span>':'')+
+  (p.ty?'<span class="pill">Typ <b>'+h(p.ty)+'</b></span>':'')+'<span class="pill">Ägd <b>'+p.o+'%</b></span>'+
+  (p.e!=null?'<span class="pill">EO '+h(P.league)+' <b>'+p.e+'%</b></span>':'')+
+  '<span class="pill">Säsong <b>'+p.pt+' p · '+p.mi+' min</b></span>'+(p.pr?'<span class="pill">Pris <b class="'+(p.pr>0?'up':'down')+'">'+(p.pr>0?'↑':'↓')+' trolig</b></span>':'');
+ dlg.innerHTML='<div class="dlg-in" role="dialog" aria-modal="true" aria-labelledby="dlgt"><div class="dlg-h"><div><h2 id="dlgt">'+h(p.n)+stag(p)+'</h2>'+
+  '<div class="s mut">'+h(P.tname[p.t])+' · '+POSN[p.p]+' · '+mny(p.c)+(p.s!=null&&p.s!==p.c?' (säljpris '+mny(p.s)+')':'')+'</div></div>'+
+  '<button class="x" type="button" aria-label="Stäng">×</button></div>'+(p.nw?'<div class="warn">'+h(p.nw)+'</div>':'')+
+  '<div class="meta">'+pills+'</div>'+
+  '<h3>Poäng och prognos</h3>'+svgBars(p)+'<div class="note">Grå = verkliga poäng i de senaste omgångarna. Grön = xP framåt. Strecket på första stapeln = golv och tak (P10–P90): 8 av 10 utfall väntas hamna där.</div>'+
+  '<h3>Per omgång</h3><div class="tblw"><table class="tbl"><tr><th>Omg.</th><th>Match</th><th class="r">xP</th><th class="r">Min</th><th class="r">Spelar ej</th></tr>'+rows+'</table></div>'+
+  (wr?'<h3>Statistik</h3><div class="tblw"><table class="tbl"><tr><th>Fönster</th><th class="r">Omg.</th><th class="r">Min</th><th class="r">Poäng</th><th class="r">xG/90</th><th class="r">xA/90</th>'+(p.p<4?'<th class="r">DC/90</th>':'')+'</tr>'+wr+'</table></div><div class="note">Från FPL:s data per omgång. Hemma och borta gäller hela säsongen.</div>':'')+
+  '</div>';
+ dlg.hidden=false;root.classList.add('modal');var b=dlg.querySelector('.x');if(b)b.focus();}
+function closeP(){if(!dlg||dlg.hidden)return;dlg.hidden=true;dlg.innerHTML='';root.classList.remove('modal');if(lastFocus&&lastFocus.focus)lastFocus.focus();}
+d.addEventListener('click',function(e){var t=e.target;
+ if(dlg&&!dlg.hidden){if(t===dlg||t.closest('.x')){closeP();}return;}
+ var a=t.closest('[data-id]');if(a&&PL[a.getAttribute('data-id')]&&!t.closest('button')){e.preventDefault();openP(a.getAttribute('data-id'));}});
+d.addEventListener('keydown',function(e){if(e.key==='Escape')closeP();
+ if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.p[data-id]')){e.preventDefault();openP(e.target.getAttribute('data-id'));}});
+
+/* ------------------------------------------------------------------ Transfers */
+var T=null;
+APP.byten=function(){var box=d.getElementById('tt');if(!box||!P)return;
+ T={out:[],inn:{},pos:0,q:'',base:teamRow(P.sq)};
+ var A=P.plans.A&&P.plans.A.gw[0];T.model=A?A.mv:[];
+ box.addEventListener('click',onT);box.addEventListener('input',function(e){if(e.target.id==='ttq'){T.q=e.target.value;renderT(true);}});
+ renderT();};
+function newSquad(){var sq=P.sq.filter(function(i){return T.out.indexOf(i)<0;});T.out.forEach(function(o){if(T.inn[o])sq.push(T.inn[o]);});return sq;}
+function openSlots(){return T.out.filter(function(o){return !T.inn[o];});}
+function bankNow(){var b=P.bank;T.out.forEach(function(o){if(T.inn[o])b+=(PL[o].s!=null?PL[o].s:PL[o].c)-PL[T.inn[o]].c;});return b;}
+function clubs(sq){var c={};sq.forEach(function(i){c[PL[i].t]=(c[PL[i].t]||0)+1;});return c;}
+function applyMoves(mv){T.out=[];T.inn={};mv.forEach(function(m){if(P.sq.indexOf(m[0])>=0&&PL[m[1]]){T.out.push(m[0]);T.inn[m[0]]=m[1];}});}
+function onT(e){var b=e.target.closest('button');if(!b)return;var a=b.getAttribute('data-a'),id=+b.getAttribute('data-v');
+ if(a==='sell'){if(T.out.indexOf(id)<0)T.out.push(id);T.pos=PL[id].p;}
+ else if(a==='undo'){T.out=T.out.filter(function(o){return o!==id;});delete T.inn[id];}
+ else if(a==='buy'){var sl=openSlots().filter(function(o){return PL[o].p===PL[id].p;})[0];if(sl!=null)T.inn[sl]=id;}
+ else if(a==='pos'){T.pos=id;}
+ else if(a==='model'){applyMoves(T.model);}
+ else if(a==='reset'){T.out=[];T.inn={};}
+ else return;
+ renderT();}
+function renderT(listOnly){var box=d.getElementById('tt');if(!box)return;
+ var open=openSlots(),sq=newSquad(),bank=bankNow(),n=T.out.length-open.length,hits=Math.max(0,n-P.ft),cl=clubs(sq);
+ var over=Object.keys(cl).filter(function(t){return cl[t]>P.lim;});
+ var posOpen=open.map(function(o){return PL[o].p;});if(posOpen.length&&posOpen.indexOf(T.pos)<0)T.pos=posOpen[0];
+ var list=renderBuy(open,sq,bank,cl);
+ if(listOnly){var L=d.getElementById('ttl');if(L)L.innerHTML=list;return;}
+ var html='<div class="card tt-sum"><div class="big3"><div><b class="'+(bank<0?'neg':'')+'">'+mny(bank)+'</b><span>Bank efter</span></div>'+
+  '<div><b>'+n+'</b><span>Byten ('+P.ft+' fria)</span></div><div><b class="'+(hits?'neg':'')+'">'+(hits?'−'+hits*P.hit:'0')+'</b><span>Minuspoäng</span></div></div>';
+ if(bank<0)html+='<div class="warn">Pengarna räcker inte: '+mny(-bank)+' saknas.</div>';
+ if(over.length)html+='<div class="warn">Max '+P.lim+' spelare per klubb: '+over.map(function(t){return h(P.teams[t]);}).join(', ')+'.</div>';
+ if(open.length)html+='<div class="note">Välj ersättare för: '+open.map(function(o){return '<b>'+h(PL[o].n)+'</b> ('+POSN[PL[o].p]+')';}).join(', ')+'.</div>';
+ else html+=effectTable(sq,hits);
+ html+='<div class="btnrow"><button class="btn ghost" type="button" data-a="model">Modellens förslag</button><button class="btn ghost" type="button" data-a="reset">Återställ</button></div>'+
+  '<div class="note">Modellens förslag GW'+G[0]+': '+(T.model.length?T.model.map(function(m){return h(PL[m[0]]?PL[m[0]].n:m[0])+' → '+h(PL[m[1]]?PL[m[1]].n:m[1]);}).join(', '):'spara bytet')+'.</div></div>';
+ html+='<h3>Ditt lag <small>tryck Sälj</small></h3><div class="card list tt-sq">';
+ [1,2,3,4].forEach(function(pos){P.sq.filter(function(i){return PL[i].p===pos;}).sort(function(a,b){return PL[b].xh-PL[a].xh;}).forEach(function(i){
+  var p=PL[i],sold=T.out.indexOf(i)>=0,rep=T.inn[i];
+  html+='<div class="it'+(sold?' sold':'')+'"><div><b class="pl" data-id="'+i+'">'+h(p.n)+'</b>'+stag(p)+'<span class="s mut" style="display:block">'+h(tsh(i))+' · '+POSN[pos]+' · säljs för '+mny(p.s!=null?p.s:p.c)+' · '+f1(p.xh)+' xP</span>'+
+   (rep?'<span class="s pos" style="display:block">→ <b class="pl" data-id="'+rep+'">'+h(PL[rep].n)+'</b> '+mny(PL[rep].c)+' · '+f1(PL[rep].xh)+' xP</span>':'')+'</div>'+
+   '<div class="r">'+(sold?'<button class="sbtn" type="button" data-a="undo" data-v="'+i+'">Ångra</button>':'<button class="sbtn" type="button" data-a="sell" data-v="'+i+'">Sälj</button>')+'</div></div>';});});
+ html+='</div>';
+ if(open.length){html+='<h3>Köp <small>sorterat på effekt för laget</small></h3><div class="seg2">'+
+  [1,2,3,4].filter(function(p){return posOpen.indexOf(p)>=0;}).map(function(p){return '<button type="button" class="'+(p===T.pos?'on':'')+'" data-a="pos" data-v="'+p+'">'+POSN[p]+'</button>';}).join('')+'</div>'+
+  '<label class="lbl2" for="ttq">Sök spelare</label><input id="ttq" class="inp" type="search" autocomplete="off" placeholder="Namn eller lag" value="'+h(T.q)+'">'+
+  '<div id="ttl" class="card list">'+list+'</div>';}
+ box.innerHTML=html;}
+function effectTable(sq,hits){var after=teamRow(sq),mv=T.model,msq=P.sq.slice();
+ mv.forEach(function(m){var k=msq.indexOf(m[0]);if(k>=0&&PL[m[1]])msq[k]=m[1];});
+ var mrow=teamRow(msq),mh=Math.max(0,mv.length-P.ft)*P.hit,r='';
+ for(var k=0;k<NG;k++){r+='<tr><td>GW'+G[k]+'</td><td class="r">'+f1(T.base[k])+'</td><td class="r"><b>'+f1(after[k])+'</b></td><td class="r">'+sg(after[k]-T.base[k])+'</td><td class="r">'+f1(mrow[k])+'</td></tr>';}
+ var gain=sum(after)-sum(T.base)-hits*P.hit,mg=sum(mrow)-sum(T.base)-mh;
+ r+='<tr class="tot"><td>Totalt</td><td class="r">'+f1(sum(T.base))+'</td><td class="r"><b>'+f1(sum(after))+'</b></td><td class="r">'+sg(sum(after)-sum(T.base))+'</td><td class="r">'+f1(sum(mrow))+'</td></tr>';
+ return '<div class="tblw"><table class="tbl"><tr><th>Omg.</th><th class="r">Nu</th><th class="r">Ditt lag</th><th class="r">Skillnad</th><th class="r">Modellen</th></tr>'+r+'</table></div>'+
+  '<div class="netto">Netto efter minuspoäng: '+sg(gain)+' xP · modellens första vecka: '+sg(mg)+' xP</div>'+
+  '<div class="note">xP för bästa elvan varje omgång med kapten, vicekapten och automatiska byten (samma regler som planen). Gäller om laget behålls '+NG+' omgångar. Prognos, inte facit.</div>';}
+function renderBuy(open,sq,bank,cl){if(!open.length)return '';
+ var slot=open.filter(function(o){return PL[o].p===T.pos;})[0];if(slot==null)return '';
+ var q=T.q.trim().toLowerCase(),have={};sq.forEach(function(i){have[i]=1;});
+ var budget=bank+(PL[slot].s!=null?PL[slot].s:PL[slot].c);
+ var c=P.pl.filter(function(p){return p.p===T.pos&&!have[p.i]&&p.i!==slot&&p.st!=='u'&&p.st!=='n'&&
+  (!q||p.n.toLowerCase().indexOf(q)>=0||P.teams[p.t].toLowerCase().indexOf(q)>=0||P.tname[p.t].toLowerCase().indexOf(q)>=0);});
+ c.sort(function(a,b){return b.xh-a.xh;});c=c.slice(0,q?30:20);
+ var base=sq.slice();open.forEach(function(o){base.push(o);});var b0=sum(teamRow(base));
+ c.forEach(function(p){var s2=base.slice();s2[s2.indexOf(slot)]=p.i;p._ef=sum(teamRow(s2))-b0;});
+ c.sort(function(a,b){return b._ef-a._ef;});
+ var cl2=clubs(sq.filter(function(i){return i!==slot;}));
+ return c.map(function(p){var ok=p.c<=budget,club=(cl2[p.t]||0)<P.lim;
+  return '<div class="it'+(ok&&club?'':' dim')+'"><div><b class="pl" data-id="'+p.i+'">'+h(p.n)+'</b>'+stag(p)+'<span class="s mut" style="display:block">'+h(P.teams[p.t])+' · '+mny(p.c)+' · '+f1(p.xh)+' xP · ägd '+p.o+'%'+(ok?'':' · för dyr')+(club?'':' · klubben full')+'</span></div>'+
+   '<div class="r"><b>'+sg(p._ef)+'</b><div class="s mut">effekt</div><button class="sbtn buy" type="button" data-a="buy" data-v="'+p.i+'"'+(ok&&club?'':' disabled')+'>Köp</button></div></div>';}).join('')||'<div class="mut s">Inga träffar.</div>';}
+
+/* ------------------------------------------------------------------ Spelare */
+var S={q:'',pos:0,team:0,price:0,own:100,sort:'xh',n:40,cmp:[]};
+var SORTS={xh:['xP '+(G.length?'GW'+G[0]+'–'+G[G.length-1]:''),function(p){return p.xh;}],x0:['xP nästa omgång',function(p){return p.x[0];}],
+ g:['xGI per 90',function(p){return p.g;}],vf:['xP per miljon',function(p){return p.xh/(p.c/10);}],mi:['Minuter',function(p){return p.mi;}],
+ fo:['Form',function(p){return p.fo;}],fx:['Matcher (lättast först)',function(p){return -fxAvg(p.t);}],o:['Ägande',function(p){return p.o;}]};
+APP.spelare=function(){var box=d.getElementById('sp');if(!box||!P)return;
+ var mxp=0;P.pl.forEach(function(p){mxp=Math.max(mxp,p.c);});S.price=mxp;S.mxp=mxp;
+ var teams=Object.keys(P.teams).sort(function(a,b){return P.tname[a]<P.tname[b]?-1:1;});
+ box.innerHTML='<div class="card ctl">'+
+  '<label class="lbl2" for="spq">Sök</label><input id="spq" class="inp" type="search" autocomplete="off" placeholder="Namn eller lag">'+
+  '<div class="seg2" role="group" aria-label="Position">'+['Alla','MV','FÖR','MIT','ANF'].map(function(t,k){return '<button type="button" data-pos="'+k+'"'+(k===0?' class="on"':'')+'>'+t+'</button>';}).join('')+'</div>'+
+  '<div class="ctl2"><div><label class="lbl2" for="spt">Lag</label><select id="spt" class="inp"><option value="0">Alla lag</option>'+teams.map(function(t){return '<option value="'+t+'">'+h(P.tname[t])+'</option>';}).join('')+'</select></div>'+
+  '<div><label class="lbl2" for="sps">Sortera</label><select id="sps" class="inp">'+Object.keys(SORTS).map(function(k){return '<option value="'+k+'">'+h(SORTS[k][0])+'</option>';}).join('')+'</select></div>'+
+  '<div><label class="lbl2" for="spo">Ägande</label><select id="spo" class="inp"><option value="100">Alla</option><option value="20">Under 20 %</option><option value="10">Under 10 %</option><option value="5">Under 5 %</option><option value="2">Under 2 %</option></select></div>'+
+  '<div><label class="lbl2" for="spp">Maxpris <b id="sppv">'+mny(mxp)+'</b></label><input id="spp" class="rng" type="range" min="38" max="'+mxp+'" step="1" value="'+mxp+'"></div></div></div>'+
+  '<div id="spc"></div><div id="spl" class="card list"></div><button id="spm" class="btn ghost wide" type="button">Visa fler</button>'+
+  '<div class="note">Tryck på ett namn för detaljer. Tryck + för att jämföra 2–4 spelare. xP är prognoser.</div>';
+ box.addEventListener('input',function(e){var t=e.target;
+  if(t.id==='spq')S.q=t.value;else if(t.id==='spp'){S.price=+t.value;d.getElementById('sppv').textContent=mny(S.price);}
+  else return;S.n=40;renderS();});
+ box.addEventListener('change',function(e){var t=e.target;if(t.id==='spt')S.team=+t.value;else if(t.id==='sps')S.sort=t.value;else if(t.id==='spo')S.own=+t.value;else return;S.n=40;renderS();});
+ box.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;
+  if(b.hasAttribute('data-pos')){S.pos=+b.getAttribute('data-pos');[].forEach.call(box.querySelectorAll('[data-pos]'),function(x){x.classList.toggle('on',x===b);});S.n=40;renderS();}
+  else if(b.id==='spm'){S.n+=40;renderS();}
+  else if(b.hasAttribute('data-cmp')){var id=+b.getAttribute('data-cmp'),k=S.cmp.indexOf(id);if(k>=0)S.cmp.splice(k,1);else if(S.cmp.length<4)S.cmp.push(id);renderS();}
+  else if(b.id==='spcx'){S.cmp=[];renderS();}});
+ renderS();};
+function renderS(){var q=S.q.trim().toLowerCase(),fn=SORTS[S.sort][1];
+ var L=P.pl.filter(function(p){return (!S.pos||p.p===S.pos)&&(!S.team||p.t===S.team)&&p.c<=S.price&&p.o<S.own+0.0001&&
+  (!q||p.n.toLowerCase().indexOf(q)>=0||P.tname[p.t].toLowerCase().indexOf(q)>=0||P.teams[p.t].toLowerCase()===q);});
+ L.sort(function(a,b){return fn(b)-fn(a);});
+ var lbl={xh:function(p){return f1(p.xh);},x0:function(p){return f1(p.x[0]);},g:function(p){return p.g.toFixed(2);},vf:function(p){return (p.xh/(p.c/10)).toFixed(2);},
+  mi:function(p){return p.mi;},fo:function(p){return p.fo.toFixed(1);},fx:function(p){return fxAvg(p.t).toFixed(1);},o:function(p){return p.o+'%';}}[S.sort];
+ var sub={xh:'xP',x0:'xP GW'+G[0],g:'xGI/90',vf:'xP/£',mi:'min',fo:'form',fx:'svårighet',o:'ägd'}[S.sort];
+ var html=L.slice(0,S.n).map(function(p){var on=S.cmp.indexOf(p.i)>=0;
+  return '<div class="it"><div><b class="pl" data-id="'+p.i+'">'+h(p.n)+'</b>'+(P.sq.indexOf(p.i)>=0?' ✓':'')+stag(p)+
+   '<span class="s mut" style="display:block">'+h(P.teams[p.t])+' · '+POSN[p.p]+' · '+mny(p.c)+' · ägd '+p.o+'%'+(S.sort!=='xh'?' · '+f1(p.xh)+' xP':'')+'</span>'+
+   '<span class="fxr">'+[0,1,2].filter(function(k){return k<NG;}).map(function(k){return fxt(p.t,k);}).join('')+'</span></div>'+
+   '<div class="r"><b>'+lbl(p)+'</b><div class="s mut">'+sub+'</div></div>'+
+   '<button class="cmp'+(on?' on':'')+'" type="button" data-cmp="'+p.i+'" aria-pressed="'+on+'" aria-label="Jämför '+h(p.n)+'">'+(on?'✓':'+')+'</button></div>';}).join('');
+ d.getElementById('spl').innerHTML=html||'<div class="mut s">Inga spelare matchar filtret.</div>';
+ d.getElementById('spm').hidden=L.length<=S.n;
+ var c=d.getElementById('spc');
+ if(S.cmp.length<2){c.innerHTML=S.cmp.length?'<div class="note">Välj minst en till att jämföra med.</div>':'';return;}
+ var ids=S.cmp,met=[['Lag',function(p){return h(P.teams[p.t]);}],['Pris',function(p){return mny(p.c);}],['xP '+NG+' omg.',function(p){return '<b>'+f1(p.xh)+'</b>';}],
+  ['xP GW'+G[0],function(p){return f1(p.x[0]);}],['Golv–tak GW'+G[0],function(p){return p.q?p.q[0]+'–'+p.q[2]:'–';}],['10+ GW'+G[0],function(p){return p.q?Math.round(p.q[3]*100)+'%':'–';}],
+  ['Start',function(p){return Math.round(p.ps*100)+'%';}],['xGI/90',function(p){return p.g.toFixed(2);}],['xP/£',function(p){return (p.xh/(p.c/10)).toFixed(2);}],
+  ['Minuter',function(p){return p.mi;}],['Form',function(p){return p.fo.toFixed(1);}],['Ägd',function(p){return p.o+'%';}],['Nästa match',function(p){return fxt(p.t,0);}]];
+ var t='<table class="tbl stick"><tr><th></th>'+ids.map(function(i,n){return '<th><i class="dot" style="background:'+COLS[n]+'"></i>'+h(PL[i].n)+'</th>';}).join('')+'</tr>'+
+  met.map(function(m){return '<tr><td class="mut">'+m[0]+'</td>'+ids.map(function(i){return '<td>'+m[1](PL[i])+'</td>';}).join('')+'</tr>';}).join('')+'</table>';
+ c.innerHTML='<div class="card"><div class="cmph"><h3>Jämförelse</h3><button id="spcx" class="sbtn" type="button">Rensa</button></div>'+svgLines(ids)+
+  '<div class="tblw">'+t+'</div><div class="note">Linjerna = xP per omgång. Golv–tak = P10–P90.</div></div>';}
+
+window.addEventListener('hashchange',route);route();
 tick();setInterval(tick,60000);
 })();
 """
@@ -2954,9 +3917,15 @@ def table(headers, rows, num=(), cls="", row_cls=None, extra=()):
     return tbl
 
 
+def unc_range(D, i, gw=None):
+    """'P10–P90' som liten text: hela perioden, eller en omgång. Tomt om fördelning saknas."""
+    q = D.unc.get(gw, {}).get(i) if gw else D.unc_h.get(i)
+    return f'<div class="s mut">{q["p10"]}–{q["p90"]}</div>' if q else ""
+
+
 def player_cell(D, i, extra=""):
     own = " ✓" if i in D.squad else ""
-    return (f"<b>{esc(pname(D, i))}</b>{own}{tags(D, i)}"
+    return (f'<b class="pl" data-id="{i}">{esc(pname(D, i))}</b>{own}{tags(D, i)}'
             f"<span class='s mut pc'>{badge(D, CLUB[i])}{esc(tshort(D, i))} · {POS_NAME[POS[i]]} · {money(D.cost[i])}{extra}</span>")
 
 
@@ -2981,15 +3950,18 @@ def shirt_player(D, i, xp, cap=None, vice=None, label=None):
         gk = " gk" if POS[i] == 1 else ""
     flag = " flag" if D.players[i].get("status", "a") != "a" else ""
     sub = label or esc(tshort(D, i))
-    return (f'<div class="p{flag}"><div class="shirt{gk}" style="--c:{c}">{badge_}</div>'
+    return (f'<div class="p{flag}" data-id="{i}" role="button" tabindex="0" aria-label="{esc(pname(D, i))}, visa detaljer">'
+            f'<div class="shirt{gk}" style="--c:{c}">{badge_}</div>'
             f'<div class="n">{esc(pname(D, i))}</div><div class="x">{sub} · {xp[i]:.1f}</div></div>')
 
 
-def pitch(D, xi, bench, cap, vice, xp):
+def pitch(D, xi, bench, cap, vice, xp, em=None):
+    """Planen. em = förväntade minuter per spelare: visas i stället för lagnamnet (tröjan visar laget)."""
     rows = ""
     for pos in (1, 2, 3, 4):
         ps = sorted([i for i in xi if POS[i] == pos], key=lambda i: -xp[i])
-        rows += '<div class="row">' + "".join(shirt_player(D, i, xp, cap, vice) for i in ps) + "</div>"
+        rows += '<div class="row">' + "".join(shirt_player(D, i, xp, cap, vice, label=(f"{em[i]:.0f}′" if em else None))
+                                              for i in ps) + "</div>"
     out, n = "", 0
     for b in bench:
         if POS[b] == 1:
@@ -3059,8 +4031,8 @@ def explain_move(D, plan, o, i, k=0):
 def explain_step(D, step, alts=None):
     """Punkter för hela veckans drag: minuspoäng eller varför vi sparar."""
     if step["hits"]:
-        return [f"−{4 * step['hits']} lönar sig: netto {'+' if step['gain'] - 4 * step['hits'] >= 0 else '−'}"
-                f"{nfmt(abs(step['gain'] - 4 * step['hits']))} efter minuspoängen"]
+        return [f"−{HIT_COST * step['hits']} lönar sig: netto {'+' if step['gain'] - HIT_COST * step['hits'] >= 0 else '−'}"
+                f"{nfmt(abs(step['gain'] - HIT_COST * step['hits']))} efter minuspoängen"]
     if not step["moves"] and not step["chip"]:
         best = max((g for g, _, _ in alts or []), default=0.0)
         return [f"Spara: bästa bytet ger bara +{nfmt(best)}. Två fria byten nästa vecka är värt mer"]
@@ -3139,6 +4111,110 @@ def alt_paths(D, plan):
     return (f'<details><summary>Andra vägar att gå <small>{len(alts)} st</small></summary><div class="in list">{rows}'
             '<div class="note">Solverns näst bästa lösningar med ett annat första drag. xP utan avtagande vikt, så en väg kan '
             'visa fler poäng men vara sämre när senare omgångar väger mindre.</div></div></details>')
+
+
+def plans_html(D, bank0):
+    """Plan A, B och C: byten per omgång med nettokostnad, bank, minuspoäng och poäng, och vad B/C avstår mot A."""
+    P = getattr(D, "plans", None) or {}
+    if len(P) < 2:
+        return ""
+    A = P["A"]
+    tot_a = sum(st["pts"] for st in A)
+    summary, details = [], ""
+    for kind in ("A", "B", "C"):
+        pl = P.get(kind)
+        if not pl:
+            continue
+        name, desc = PLAN_INFO[kind]
+        sp = [team_spread(D, st) for st in pl]
+        tot = sum(st["pts"] for st in pl)
+        floor = sum(x["p10"] for x in sp) / len(sp)
+        ceil_ = sum(x["p90"] for x in sp) / len(sp)
+        eo = sum(x["eo"] for x in sp) / len(sp)
+        summary.append([f"<b>{kind}</b> {esc(name)}", f"{tot:.1f}", "–" if kind == "A" else f"{tot - tot_a:+.1f}",
+                        f"{floor:.1f}", f"{ceil_:.1f}", f"{eo * 100:.0f} %"])
+        rows, prev_bank = [], bank0
+        for st, x in zip(pl, sp):
+            if st["chip"] == "freehit":
+                what, net = "Free Hit: " + ", ".join(f"{pname(D, o)} → {pname(D, i)}" for o, i in st["moves"]), "–"
+            else:
+                what = ", ".join(f"{pname(D, o)} → {pname(D, i)}" for o, i in st["moves"]) or "spara"
+                if st["chip"] == "wildcard":
+                    what = "Wildcard: " + what
+                net = f'{(prev_bank - st["bank"]) / 10:+.1f}' if st["moves"] else "0.0"
+                prev_bank = st["bank"]
+            chip = f" ({CHIP_NAME[st['chip']]})" if st["chip"] in ("bboost", "3xc") else ""
+            rows.append([f"GW{st['gw']}", esc(what) + chip, net, money(st["bank"]), str(-HIT_COST * st["hits"]) if st["hits"] else "0",
+                         f"{st['pts']:.1f}", f"{x['p10']:.0f}–{x['p90']:.0f}", esc(pname(D, st["cap"]))])
+        vs = "" if kind == "A" else (f' Avstår {tot_a - tot:.1f} xP mot plan A' if tot < tot_a else f' {tot - tot_a:+.1f} xP mot plan A')
+        details += (f'<details{" open" if kind == "A" else ""}><summary>Plan {kind}: {esc(name)} <small>{tot:.0f} xP</small></summary>'
+                    f'<div class="in"><div class="s mut">{esc(desc)}{esc(vs)}.</div>'
+                    + table(["Omg.", "Byten", "Kostnad £m", "Bank", "Minus", "xP", "P10–P90", "Kapten"], rows, num=(2, 3, 4, 5), cls="stick")
+                    + '</div></details>')
+    head = table(["Plan", "xP", "Mot A", "Golv/omg.", "Tak/omg.", "Ägande i ligan"], summary, num=(1, 2, 3, 4, 5))
+    note = ("<div class=\"note\">Kostnad = vad bytena drar från banken (minus = pengar tillbaka). Alla poäng är prognoser i vanlig xP, minuspoäng inräknade. Golv och tak = P10 och P90 för lagets "
+            "poäng per omgång (normalapproximation av spelarnas fördelningar, kaptenen räknad dubbelt). B straffar spridning "
+            f"({RISK_B} per poäng² varians), C räknar {UP_C * 100:.0f} % av taket över snittet för spelare som få i ligan har. "
+            "B och C använder samma chips som A och snabbsökningen.</div>")
+    return f'<h2>Tre planer <small>A · B · C</small></h2><div class="card">{head}</div>{details}{note}'
+
+
+def prices_html(D, plan):
+    """Priser för truppen och planerade köp: bekräftade ändringar (FPL) skilt från uppskattad trend."""
+    buys = [i for st in plan[:2] for _, i in st["moves"] if i not in D.squad]
+    ids = sorted(D.squad, key=lambda i: (POS[i], -D.cost[i])) + [i for i in dict.fromkeys(buys)]
+    rows = []
+    for i in ids:
+        p = D.players[i]
+        ev, start = int(f(p.get("cost_change_event"))), int(f(p.get("cost_change_start")))
+        t = price_trend(D, i)
+        trend = "kan stiga" if t > 0 else "kan sjunka" if t < 0 else "–"
+        own = i in D.squad
+        rows.append([esc(pname(D, i)) + ("" if own else " <span class=\"mut s\">(köp i planen)</span>"), money(D.cost[i]),
+                     signed(ev / 10) if ev else "0.0", signed(start / 10) if start else "0.0",
+                     money(D.sell[i]) if own else "–", trend])
+    return ('<details><summary>Priser <small>bekräftat och uppskattat</small></summary><div class="in">'
+            + table(["Spelare", "Pris", "Ändrat i omg. (FPL)", "Sedan start (FPL)", "Säljpris", "Trend (uppskattning)"], rows, num=(1, 2, 3, 4), cls="stick")
+            + '<div class="note">Bekräftat = FPL:s egna siffror (cost_change_event och cost_change_start). Trend = egen uppskattning från '
+              'nettoköp i omgången i förhållande till antal ägare; FPL:s prisalgoritm är inte offentlig, så den kan slå fel.</div></div></details>')
+
+
+def transfer_log(D):
+    """Dina gjorda byten (FPL:s transfers-API): poäng för köpt mot såld spelare från bytets omgång tills den köpte
+    såldes vidare eller till senaste spelade omgången. Free Hit-veckor räknas inte (laget återställs)."""
+    fh = {c["event"] for c in D.hist.get("chips", []) if c.get("name") == "freehit"}
+    wc = {c["event"] for c in D.hist.get("chips", []) if c.get("name") == "wildcard"}
+    tr = sorted((t for t in D.transfers if t.get("event") not in fh), key=lambda t: t.get("time", ""))
+    out = []
+    for n, t in enumerate(tr):
+        e, i, o = t["event"], t["element_in"], t["element_out"]
+        end = next((u["event"] - 1 for u in tr[n + 1:] if u["element_out"] == i), D.last_done)
+        gws = [g for g in range(e, end + 1) if g in D.live_all and D.events.get(g, {}).get("finished")]   # bara klara omgångar
+        if not gws:
+            continue
+        pi = sum(f(D.live_all[g].get(i, {}).get("total_points")) for g in gws)
+        po = sum(f(D.live_all[g].get(o, {}).get("total_points")) for g in gws)
+        out.append({"gw": e, "in": i, "out": o, "pi": pi, "po": po, "n": len(gws), "wc": e in wc,
+                    "price_in": t.get("element_in_cost"), "price_out": t.get("element_out_cost")})
+    return out
+
+
+def transfer_log_html(D):
+    log = transfer_log(D)
+    if not log:
+        return ""
+    rows = []
+    for r in reversed(log):
+        name = lambda i: esc(D.players[i]["web_name"]) if i in D.players else str(i)
+        now_in = D.cost.get(r["in"])
+        dp = f" ({(now_in - r['price_in']) / 10:+.1f})" if now_in and r["price_in"] else ""
+        rows.append([f"GW{r['gw']}" + (" WC" if r["wc"] else ""), f"{name(r['out'])} → {name(r['in'])}", str(r["n"]),
+                     f"{r['po']:.0f}", f"{r['pi']:.0f}", f"<b>{r['pi'] - r['po']:+.0f}</b>", money(r["price_in"]) + dp if r["price_in"] else "–"])
+    tot = sum(r["pi"] - r["po"] for r in log if not r["wc"])
+    return (f'<details><summary>Dina byten <small>{len(log)} st · {tot:+.0f} p</small></summary><div class="in">'
+            + table(["Omg.", "Ut → in", "Omg. räknade", "Såld p", "Köpt p", "Skillnad", "Köpt för (ändring)"], rows, num=(2, 3, 4, 5), cls="stick")
+            + '<div class="note">Poäng från bytets omgång tills den köpte såldes vidare (eller till senaste spelade omgången). '
+              'Minuspoäng ingår inte. Free Hit-veckor räknas inte. Summan i rubriken räknar inte Wildcard-byten.</div></div></details>')
 
 
 def sim_parts(D, S):
@@ -3359,6 +4435,180 @@ def write_output(D, page):
         fh.write("")
 
 
+# ----------------------------------------------------------------------- fas 6: datakällor, JSON-data och flikar
+
+SRC_ORDER = (("FPL API", "Spelare, matcher, ditt lag, ligan, poäng per omgång"),
+             ("FPL-Core-Insights", "Avslut, straffar, målvakter, cup- och Europamatcher"),
+             ("Understat", "xG, npxG, xGChain och xGBuildup"),
+             ("SquadPilot", "Andra modell (bara lokalt)"))
+SRC_TXT = {"ok": ("Hämtad", "t-ok"), "gammal": ("Gammal kopia", "t-warn"), "fel": ("Saknas", "t-bad"),
+           "av": ("Avstängd", "t-mut"), "mock": ("Testdata", "t-mut"), None: ("Inte använd", "t-mut")}
+
+
+def _ts_html(ts):
+    """Tid som text (lokal) + data-rel så att sidan kan skriva 'för 3 h sedan'."""
+    if not ts:
+        return "–"
+    t = datetime.fromtimestamp(ts, timezone.utc)
+    return f'<span data-rel="{t.isoformat(timespec="seconds")}">{sv_dag(t, True)}</span>'
+
+
+def source_problems(D):
+    """Källor som fallerade eller bara gav en gammal kopia, och steg som misslyckades."""
+    out = []
+    for key, _ in SRC_ORDER:
+        st = src_status(key)
+        if st in ("fel", "gammal"):
+            out.append(f"{key}: {SRC_TXT[st][0].lower()}" + (f" ({SOURCES[key]['note']})" if SOURCES[key].get("note") else ""))
+    for name, err in STEP_ERRORS:
+        out.append(f"steget {name} misslyckades")
+    return out
+
+
+def backtest_summary():
+    try:
+        with open(os.path.join(DATA_PROC, "backtest.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def sources_html(D):
+    rows = []
+    for key, what in SRC_ORDER:
+        st = src_status(key)
+        lbl, cls = SRC_TXT[st]
+        r = SOURCES.get(key, {})
+        note = esc(r.get("note", "")) if st != "ok" else ""
+        rows.append([f"<b>{esc(key)}</b><span class='s mut'>{esc(what)}</span>",
+                     f'<span class="tag {cls}">{lbl}</span>' + (f"<span class='s mut'>{note}</span>" if note else ""),
+                     _ts_html(r.get("ts"))])
+    cal = getattr(D, "calib", None) or {}
+    rows.append(["<b>Kalibrering</b><span class='s mut'>tools/kalibrera.py, vaastav-data</span>",
+                 f'<span class="tag {"t-ok" if cal else "t-warn"}">{"Inläst" if cal else "Saknas"}</span>',
+                 esc(cal.get("created", "–")) if cal else "–"])
+    bt = backtest_summary()
+    rows.append(["<b>Backtest</b><span class='s mut'>tools/backtest.py</span>",
+                 f'<span class="tag {"t-ok" if bt else "t-mut"}">{"Inläst" if bt else "Saknas"}</span>',
+                 esc(bt.get("created", "–")) if bt else "–"])
+    html_ = table(["Källa", "Status", "Senast hämtad"], rows, cls="srct")
+    if STEP_ERRORS:
+        html_ += ('<div class="warn">Misslyckade steg i den här körningen: '
+                  + esc("; ".join(f"{n} ({e})" for n, e in STEP_ERRORS)) + '. Sidan visar resten utan dem.</div>')
+    html_ += ('<div class="note">Hämtad = ny data i den här körningen eller en sparad kopia som fortfarande är färsk '
+              '(grunddata högst 1 h, avslutade omgångar sparas för gott). Gammal kopia = hämtningen misslyckades och en äldre '
+              'sparad kopia används. Saknas = ingen data alls, planeraren räknar utan källan.</div>')
+    return html_
+
+
+def backtest_html(D):
+    bt = backtest_summary()
+    if not bt:
+        return '<div class="mut s">Ingen backtest ännu. Kör python3 tools/backtest.py.</div>'
+    rows = []
+    for s, v in sorted(bt.get("sasonger", {}).items()):
+        a, f5 = v.get("alla", {}), v.get("form5", {})
+        kap = v.get("kapten", {})
+        rows.append([s + (" ✓" if s == bt.get("valid") else ""), f'<b>{a.get("mae", 0):.2f}</b>', f'{f5.get("mae", 0):.2f}',
+                     f'{a.get("rho", 0):.2f}', f'{f5.get("rho", 0):.2f}',
+                     f'{kap.get("egen", 0):.1f} / {kap.get("mest_vald", 0):.1f}' if kap else "–"])
+    v = bt.get("sasonger", {}).get(bt.get("valid"), {})
+    tk = v.get("tackning", {})
+    out = table(["Säsong", "Fel egen", "Fel form", "Rang egen", "Rang form", "Kapten egen / mest vald"], rows,
+                num=(1, 2, 3, 4, 5), cls="stick")
+    if tk:
+        out += (f'<div class="note">Golv och tak {esc(bt.get("valid", ""))}: {tk.get("under_p10", 0) * 100:.1f} % hamnade under golvet '
+                f'(väntat {tk.get("vantat_under", 0) * 100:.1f} %), {tk.get("over_p90", 0) * 100:.1f} % över taket '
+                f'(väntat {tk.get("vantat_over", 0) * 100:.1f} %). Start: Brier {v.get("brier_start", 0):.3f} mot '
+                f'{v.get("brier_start_ref", 0):.3f} om alla fick samma chans (lägre är bättre).</div>')
+    out += (f'<div class="note">Fel = snittmiss i poäng per spelare och omgång, form = snittet av de 5 senaste omgångarna. '
+            f'Rang = rangkorrelation (1 = perfekt). ✓ = valideringssäsong, vikter ändras bara om den blir bättre. '
+            f'Skadenyheter fanns inte historiskt, så felet för spelare som missar matcher är större här än i verkligheten. '
+            f'Körd {esc(bt.get("created", ""))}. Hela rapporten: BACKTEST.md.</div>')
+    return out
+
+
+def em_of(D, i, gw, k):
+    try:
+        return expected_minutes(D, i, gw, k)
+    except Exception:
+        return 0.0
+
+
+WIN_KEYS = ("3", "6", "säsong", "hemma", "borta")
+
+
+def page_data(D, plan, bank, ft):
+    """All data som sidans JavaScript behöver (Transfers, Spelare, spelardetalj). Bara prognoser och fakta
+    som planeraren redan räknat: inget räknas om i Python när du klickar."""
+    gws = D.gws
+    inc = set(D.squad) | {i for i, p in D.players.items()
+                          if D.xp_h[i] >= 0.5 or (f(p.get("minutes")) >= 90 and p.get("status") != "u")}
+    for pl in (getattr(D, "plans", {}) or {"A": plan}).values():
+        for st in pl:
+            inc |= set(st["squad"])
+    done = sorted(g for g in D.live_all if g <= D.last_done)[-8:]
+    r2 = lambda v: round(v, 2)
+    pls = []
+    for i in sorted(inc, key=lambda i: -D.xp_h[i]):
+        p, ft_ = D.players[i], D.feat[i]
+        q = D.unc.get(gws[0], {}).get(i)
+        qh = D.unc_h.get(i)
+        st_ = D.stats.get(i) or {}
+        win = [[w["omg"], w["min"], round(w["tot"].get("total_points", 0)), w["p90"].get("expected_goals", 0),
+                w["p90"].get("expected_assists", 0), w["p90"].get("defensive_contribution", 0)] if w else None
+               for w in (st_.get(k) for k in WIN_KEYS)]
+        hp, hm = [], []
+        for g in done:
+            s_ = D.live_all.get(g, {}).get(i)
+            hp.append(int(f(s_.get("total_points"))) if s_ is not None else None)
+            hm.append(int(f(s_.get("minutes"))) if s_ is not None else None)
+        row = {"i": i, "n": p["web_name"], "t": D.club[i], "p": D.pos[i], "c": D.cost[i],
+               "o": round(D.glob_own.get(i, 0) * 100, 1),
+               "x": [r2(D.xp[g][i]) for g in gws],
+               "m": [round(em_of(D, i, g, k)) for k, g in enumerate(gws)],
+               "ps": round(ft_["pstart"], 2), "st": p.get("status", "a"), "mi": int(f(p.get("minutes"))),
+               "fo": f(p.get("form")), "g": r2(ft_["xg90"] + ft_["xa90"]), "pt": int(f(p.get("total_points"))),
+               "pr": price_trend(D, i)}
+        z = [round(D.p0[g].get(i, 0.0) * 100) for g in gws]      # chans att inte spela, i procent
+        if any(z):
+            row["z"] = z
+        if any(v is not None for v in hp):
+            row["h"] = [hp, hm]
+        if any(win):
+            row["w"] = win
+        if p.get("news"):
+            row["nw"] = p["news"]
+        if i in D.sell:
+            row["s"] = D.sell[i]
+        if D.ref:
+            row["e"] = round(D.ref["eo_next"].get(i, 0) * 100, 1)
+        if q:
+            row["q"] = [q["p10"], q["med"], q["p90"], round(q["p10plus"], 3)]
+        if qh:
+            row["qh"] = [qh["p10"], qh["p90"]]
+        if D.ptype.get(i):
+            row["ty"] = D.ptype[i]
+        pls.append(row)
+    fx = {}
+    for t in D.teams:
+        fx[t] = [[[D.short[o], 1 if h else 0, fx_diff(D, t, o, h, dd)] for (o, h, dd) in D.fix[t][g]] for g in gws]
+    plans = {}
+    for kind, pl in (getattr(D, "plans", {}) or {"A": plan}).items():
+        plans[kind] = {"lbl": PLAN_INFO.get(kind, (kind, ""))[0],
+                       "gw": [{"gw": st["gw"], "mv": st["moves"], "ch": st["chip"], "c": st["cap"], "v": st["vice"],
+                               "pts": round(st["pts"], 1), "hits": st["hits"]} for st in pl]}
+    return {"gws": gws, "hg": done, "wk": list(WIN_KEYS), "bank": bank, "ft": ft, "hit": HIT_COST, "maxft": D.max_ft, "lim": D.team_limit,
+            "sq": list(D.squad), "teams": {t: D.short[t] for t in D.teams},
+            "tname": {t: D.teams[t]["name"] for t in D.teams}, "fx": fx, "pl": pls, "plans": plans,
+            "league": D.ref["name"] if D.ref else ""}
+
+
+def json_script(obj, id_):
+    txt = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    return f'<script type="application/json" id="{id_}">{txt}</script>'
+
+
 def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=None):
     e = D.entry
     now = plan[0]
@@ -3407,7 +4657,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         for t in D.pending:
             nowh += transfer_row(D, t["element_out"], t["element_in"], {t["element_out"]: t["element_out_cost"]}, done=True)
         if getattr(D, "pending_hits", 0):
-            nowh += f'<div class="hit">−{4 * D.pending_hits} redan taget</div>'
+            nowh += f'<div class="hit">−{HIT_COST * D.pending_hits} redan taget</div>'
         nowh += (f'<div class="when">Fria byten kvar: <b>{ft}</b> · bank {money(bank)}m'
                  + (' · angivna av dig' if any(t.get("manual") for t in D.pending) else "") + '</div>')
     for e in getattr(D, "manual_errors", []):
@@ -3421,8 +4671,8 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             nowh += f'<div class="when"><span class="tag {cls}">{esc(lbl)}</span> {esc(txt)}</div>'
             nowh += why_box(explain_move(D, plan, o, i))
         if now["hits"]:
-            net = now["gain"] - 4 * now["hits"]
-            nowh += f'<div class="hit">−{4 * now["hits"]}, netto {"+" if net >= 0 else "−"}{nfmt(abs(net))} xP</div>'
+            net = now["gain"] - HIT_COST * now["hits"]
+            nowh += f'<div class="hit">−{HIT_COST * now["hits"]}, netto {"+" if net >= 0 else "−"}{nfmt(abs(net))} xP</div>'
         if not now["chip"]:
             nowh += f'<div class="s" style="margin-top:6px">Beräknad vinst över {nh} omgångar: <b>{now["gain"]:+.1f} xP</b></div>'
     for t in price_notes(D, plan):
@@ -3439,8 +4689,26 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     nowh += (warn + f'<details class="why"><summary>Har du redan gjort byten?</summary><ul class="in"><li>{how}</li>'
              '<li>FPL visar inte byten före deadline, så planeraren vet inte om dem annars. De gäller fram till deadline.</li>'
              '</ul></details></div>')
-    pitch_html = (f'<h2>Startelvan <small>GW{gw0}</small></h2>'
-                  + pitch(D, now["xi"], now["bench"], now["cap"], now["vice"], xp0))
+    em0 = {i: em_of(D, i, gw0, 0) for i in now["squad"]}
+    lrows, nb = [], 0
+    for i in sorted(now["xi"], key=lambda i: (POS[i], -xp0[i])) + list(now["bench"]):
+        if i in now["bench"]:
+            nb += POS[i] != 1
+            lbl = "MV" if POS[i] == 1 else f"B{nb}"
+        else:
+            lbl = POS_NAME[POS[i]]
+        role = " (C)" if i == now["cap"] else " (V)" if i == now["vice"] else ""
+        lrows.append([f'<span class="mut">{lbl}</span>', player_cell(D, i) + esc(role), f"<b>{xp0[i]:.1f}</b>",
+                      f"{em0[i]:.0f}", pct(D.feat[i]["pstart"]), pct(D.p0[gw0].get(i, 0))])
+    lineup = table(["", "Spelare", "xP", "Min", "Start", "Spelar ej"], lrows, num=(2, 3, 4, 5), cls="stick",
+                   row_cls=["bn" if k == 11 else "" for k in range(len(lrows))])
+    pitch_html = (f'<h2>Startelvan <small>GW{gw0} · tryck på en spelare</small></h2>'
+                  + pitch(D, now["xi"], now["bench"], now["cap"], now["vice"], xp0, em0)
+                  + '<div class="note">Under namnet: förväntade minuter och xP. Bänken i den ordning FPL byter in: '
+                    'B1 först. Målvakt byts bara mot målvakt.</div>'
+                  + f'<details><summary>Elva och bänk som lista <small>xP och minuter</small></summary><div class="in">{lineup}'
+                    f'<div class="note">Min = förväntade minuter GW{gw0}. Start = chans att starta när han är tillgänglig. '
+                    f'Spelar ej = chans att inte spela alls (skada, avstängning, bänk). Prognoser, inte facit.</div></div></details>')
 
     alt_rows = []
     for g, o, i in alts:
@@ -3467,7 +4735,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         if not st["moves"] and not st["chip"]:
             items = '<li class="mut">Inget byte – spara</li>'
         if st["hits"]:
-            items += f'<li><span class="neg"><b>−{4 * st["hits"]} poäng</b></span> <span class="mut s">extra byten</span></li>'
+            items += f'<li><span class="neg"><b>−{HIT_COST * st["hits"]} poäng</b></span> <span class="mut s">extra byten</span></li>'
         items += f'<li><span class="mut">Kapten</span> <b>{esc(pname(D, st["cap"]))}</b> <span class="mut s">{st["cap_pts"]:.1f} xP</span></li>'
         items += (f'<li class="mut s">Fria byten in: {st["ft_before"]} · Bänk {st["bench_pts"]:.1f} xP · Bank {money(st["bank"])}m</li>')
         team = pitch(D, st["xi"], st["bench"], st["cap"], st["vice"], xp)
@@ -3497,7 +4765,10 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                  + (f' · <span style="color:var(--yel)">{esc(cup_text(D, D.club[i], gw0))} innan</span>' if cup_text(D, D.club[i], gw0) else "")
                  + '</div></div>'
                  f'<div class="v">{xp0[i]:.1f}</div>'
-                 f'<div class="meta"><span class="pill">Mål <b>{pct(pg)}</b></span><span class="pill">Mål/assist <b>{pct(pgi)}</b></span>{share}</div>'
+                 f'<div class="meta"><span class="pill">Mål <b>{pct(pg)}</b></span><span class="pill">Mål/assist <b>{pct(pgi)}</b></span>'
+                 + (f'<span class="pill">10+ <b>{pct(D.unc[gw0][i]["p10plus"])}</b></span>'
+                    f'<span class="pill">Golv–tak <b>{D.unc[gw0][i]["p10"]}–{D.unc[gw0][i]["p90"]}</b></span>' if i in D.unc.get(gw0, {}) else "")
+                 + f'{share}</div>'
                  '</div>')
     def goal_p(i):
         det = D.detail.get(i, {})
@@ -3615,7 +4886,15 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             when, val, v = "Spara", f'bäst GW{c["best_gw"]}: +{c["best_val"]:.1f}', c["best_val"]
         else:
             when, val, v = "Senare", "utanför planen", 0
+        alt = []
+        if c.get("best_gw"):
+            alt.append(f'bäst GW{c["best_gw"]} +{c["best_val"]:.1f}')
+        if c.get("second_gw"):
+            alt.append(f'näst bäst GW{c["second_gw"]} +{c["second_val"]:.1f}')
+        opp = (f' · spara: ~{c["reserve"]:.1f} · netto {c["net"]:+.1f}' if c.get("net") is not None and c["reserve"]
+               else (" · går ut, inget att spara till" if c["gw"] and c["expires"] else ""))
         rows += (f'<div class="ch"><div style="flex:1;min-width:0">{chip_badge(c["chip"])}<div class="s mut" style="margin-top:5px">{win}</div>'
+                 f'<div class="s mut">{esc(" · ".join(alt))}{esc(opp)}</div>'
                  f'<div class="bar"><i style="--w:{int(100 * abs(v or 0) / mxv)}%"></i></div></div>'
                  f'<div class="r"><b>{when}</b><div class="s mut">{val}</div></div></div>')
     if not rows:
@@ -3646,8 +4925,11 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         hist_txt = ('<div class="note">Brukar bli blank: ' + (top_share("blank_share") or "–")
                     + '. Brukar bli dubbel: ' + (top_share("double_share") or "–")
                     + '. Andel av de senaste säsongerna (SquadPilot). Spara Free Hit och Bench Boost till sådana omgångar.</div>')
-    chip_html = (f'<h3>Chips</h3><div class="card">{rows}</div><div class="note">Redan använda: {esc(used)}.</div>{hist_txt}'
-                 f'<details><summary>Chipvärde per omgång</summary><div class="in">{vt}<div class="note">xP som chipet ger just den omgången.</div></div></details>'
+    chip_html = (f'<h2>Chips <small>nettovärde mot att spara</small></h2><div class="card">{rows}</div><div class="note">Redan använda: {esc(used)}.</div>{hist_txt}'
+                 f'<details><summary>Chipvärde per omgång</summary><div class="in">{vt}<div class="note">Extra xP mot att inte spela chipet den omgången. '
+                 f'Bench Boost = bänkens poäng utöver det som ändå kommer via automatiska byten. Triple Captain = kaptenens extra poäng '
+                 f'(vicekaptenen om kaptenen inte spelar). Spara = uppskattat värde senare i samma chipfönster (chips från olika fönster '
+                 f'räknas var för sig).</div></div></details>'
                  f'<details><summary>Blank- och dubbelomgångar</summary><div class="in">{season}</div></details>')
     soon_c = [c for c in chip_info if (c["gw"] and c["gw"] <= D.gws[min(2, nh - 1)]) or c["expires"]]
     chip_soon = ""
@@ -3709,7 +4991,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             extra = [n for k, n in (("penalties_order", "straff"), ("direct_freekicks_order", "frisp."),
                                     ("corners_and_indirect_freekicks_order", "hörnor")) if p.get(k) == 1]
             net = (p.get("transfers_in_event", 0) - p.get("transfers_out_event", 0)) / 1000
-            row = [player_cell(D, i), f"<b>{D.xp_h[i]:.1f}</b>", f"{xp0[i]:.1f}", price_cell(D, i), pct(ft_["pstart"])]
+            q0 = D.unc.get(gw0, {}).get(i)
+            row = [player_cell(D, i), f"<b>{D.xp_h[i]:.1f}</b>{unc_range(D, i)}", f"{xp0[i]:.1f}", price_cell(D, i), pct(ft_["pstart"]),
+                   pct(q0["p10plus"]) if q0 else "–", esc(D.ptype.get(i, "")) or "–"]
             if sp0:
                 spr = sp0.get(i, {}).get("start")
                 row.append(pct(spr) if spr is not None else "–")
@@ -3727,7 +5011,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             row += [f"{D.xp_h[i] / (D.cost[i] / 10):.2f}", f"{D.glob_own[i] * 100:.1f}%", signed(net, 0) + "k",
                     f"<span class='mut'>{'-'.join(str(m) for m in ft_['recent_min'])}</span>", esc(", ".join(extra))]
             rows.append(row)
-        heads = ["Spelare", "xP", f"GW{gw0}", "Pris", "Start"] + (["Start (SP)"] if sp0 else []) + ["xG/90", "xA/90"] + (["DC"] if pos in DC_THRESHOLD else []) \
+        heads = ["Spelare", "xP", f"GW{gw0}", "Pris", "Start", f"10+ GW{gw0}", "Typ"] + (["Start (SP)"] if sp0 else []) + ["xG/90", "xA/90"] + (["DC"] if pos in DC_THRESHOLD else []) \
             + (["Rädd/90"] if pos == 1 else []) + (["npxG/90", "xGOT/90", "Box/90"] if D.core_ok else []) \
             + (["xGChain/90", "xGBuild/90"] if D.us_ok else []) \
             + ["xP/£", "Ägd", "Netto", "Minuter", "Fasta"]
@@ -3740,6 +5024,10 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                       + "</div></div>")
         if pos == 4:
             stat_html = f'<h2>Statistik <small>topp 15 · xP {nh} omg.</small></h2>' + stat_html
+    stat_html += ('<div class="note">Siffrorna under xP är golv och tak för perioden (P10–P90): 8 av 10 utfall väntas hamna '
+                  'där. 10+ = chans till minst 10 poäng nästa omgång. Typ: Säker = minst 2 p med 85 % chans, Tak = minst 6 % '
+                  'chans till 10+, Chansning = under 75 % chans till 2+ men minst 4 % till 10+. Prognoser, inte facit.</div>')
+    stat_tables, stat_html = stat_html, ""
     val = [i for i in D.players if D.players[i].get("status") in ("a", "d") and D.feat[i]["pstart"] >= 0.6]
     val.sort(key=lambda i: -D.xp_h[i] / (D.cost[i] / 10))
     vrows = [[player_cell(D, i), f"<b>{D.xp_h[i] / (D.cost[i] / 10):.2f}</b>", f"{D.xp_h[i]:.1f}"] for i in val[:12]]
@@ -3757,10 +5045,10 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         stat_html += ('<details><summary>Fasta situationer per lag <small>xG per match</small></summary><div class="in">'
                       + table(["Lag", "Fasta xG", "Straffar"], srows, num=(1, 2))
                       + '<div class="note">Bra för försvarare som tar hörnor eller nickar in dem.</div></div></details>')
-    stat_html = (f'{stat_html}'
-                 '<div class="note">Start = chans att starta. DC = andel starter med defensiva bidrag över tröskeln (+2 p). '
+    stat_tables += ('<div class="note">Start = chans att starta. DC = andel starter med defensiva bidrag över tröskeln (+2 p). '
                  + ('xGChain = xG i alla anfall spelaren var med i, xGBuild = samma utan skott och sista passning (Understat). ' if D.us_ok else '')
                  + 'Pris ↑/↓ = trolig prisändring i natt (nettoköp i förhållande till antal ägare). Netto = köpt minus sålt denna omgång i tusental. Kolumnen Spelare står still när du sveper.</div>')
+    stat_html = f'<h2 id="a-stat">Lag och spelare <small>säsong</small></h2>{stat_html}'
 
     # ---------------------------------------------------------------- ditt lag
     flags = ""
@@ -3783,7 +5071,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             issues.append(f"priset väntas stiga i natt ({net / 1000:+.0f}k netto)")
         yr = D.yc_risk.get(i)
         if yr:
-            issues.append(f"{yr['yc']} gula kort – ett till före GW{yr['cut']} ger {yr['ban']} matchs avstängning "
+            issues.append(f"{yr['yc']} gula kort – ett till före lagets match {yr['cut']} ger {yr['ban']} matchs avstängning "
                           f"(risk {pct(yr['p'])} inom planen)")
         if i in getattr(D, "euro", {}):
             issues.append(f'<span class="tag t-warn">Europa i veckan</span> {D.euro[i]} min i Europa högst 3 dagar före ligamatchen')
@@ -3838,21 +5126,69 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     summary = (f'<div class="card big3"><div><b>{rank_s}</b><span>Ranking</span></div>'
                f'<div><b>{e.get("summary_overall_points", 0)}</b><span>Poäng{last}</span></div>'
                f'<div><b>{money(D.value)}m</b><span>Lagvärde</span></div></div>')
-    lag_html = (f'<h2>Ditt lag <small>att tänka på</small></h2>{summary}{flags}'
-                f'<details><summary>Var poängen kommer ifrån <small>GW{gw0}</small></summary><div class="in">{breakdown}</div></details>'
-                f'{alt_details}{chip_html}{my_fx}')
-
     seg = "".join(f'<input type="radio" name="pos" id="pos{k}" class="segin"{" checked" if k == 3 else ""}>' for k in (1, 2, 3, 4))
     seg += ('<div class="seg" role="radiogroup" aria-label="Position">'
             + "".join(f'<label for="pos{k}">{POS_NAME[k]}</label>' for k in (1, 2, 3, 4)) + "</div>")
     chalk = '<div class="chalk"></div>'
-    tab_lag = (f'<section class="tab" id="lag" aria-label="Mitt lag">{nowh}{chalk}{cap_html}{chip_soon}{chalk}{pitch_html}'
-               f'{chalk}{plan_html}{chalk}{lag_html}</section>')
-    tab_liga = f'<section class="tab" id="liga" aria-label="Ligan">{league_html}</section>'
-    tab_stats = (f'<section class="tab" id="stats" aria-label="Statistik">{seg}<div class="posw">{dif_html}{chalk}{stat_html}</div>'
-                 f'{chalk}{fx_html}{acc_block}</section>')
-    tabbar = ('<nav class="tabbar" aria-label="Flikar"><a href="#lag" data-t="lag">Mitt lag</a><a href="#liga" data-t="liga">Ligan</a>'
-              '<a href="#stats" data-t="stats">Statistik</a><i class="tabline"></i></nav>')
+
+    # ---------------------------------------------------------------- översikt: bara det viktigaste
+    probs = source_problems(D)
+    src_warn = (f'<div class="warn">Datakällor: {esc("; ".join(probs))}. Planen räknas med det som finns. '
+                f'<a href="#a-src">Se Analys → Datakällor</a>.</div>' if probs else "")
+    inj = ""
+    for i in sorted(D.squad, key=lambda i: -D.p0[gw0].get(i, 0)):
+        p = D.players[i]
+        q = D.p0[gw0].get(i, 0)
+        yr = D.yc_risk.get(i)
+        if p.get("status", "a") == "a" and q < 0.3 and not yr:
+            continue
+        why = esc(p.get("news") or "") or ("startar sällan" if q >= 0.3 else "")
+        if yr:
+            why += (" · " if why else "") + f"{yr['yc']} gula kort, avstängning vid ett till"
+        inj += (f'<div class="it"><div>{player_cell(D, i)}<span class="s mut" style="display:block">{why}</span></div>'
+                f'<div class="r"><b>{pct(q)}</b><div class="s mut">spelar ej</div></div></div>')
+    inj_html = (f'<h2>Skador och varningar <small>ditt lag GW{gw0}</small></h2>'
+                + (f'<div class="card list">{inj}</div>' if inj else '<div class="card mut">Inga skador eller avstängningar i laget.</div>'))
+    tab_ov = (f'<section class="tab" id="ov" aria-label="Översikt">{src_warn}{nowh}{chalk}{cap_html}{chip_soon}{inj_html}</section>')
+
+    # ---------------------------------------------------------------- laget
+    tab_lag = (f'<section class="tab" id="lag" aria-label="Laget">{pitch_html}{chalk}'
+               f'<h2>Varningar <small>ditt lag</small></h2>{flags}'
+               f'<details><summary>Var poängen kommer ifrån <small>GW{gw0}</small></summary><div class="in">{breakdown}</div></details>'
+               f'{chalk}{plan_html}{chalk}{my_fx}{chalk}<h2>Säsongen</h2>{summary}</section>')
+
+    # ---------------------------------------------------------------- transfers
+    nojs = '<div class="card mut nojs-msg">Den här delen behöver JavaScript. Öppna sidan i Safari.</div>'
+    tab_byten = (f'<section class="tab" id="byten" aria-label="Transfers"><h2>Byt själv <small>räknas direkt</small></h2>'
+                 f'<div id="tt" class="jsonly"></div>{nojs}'
+                 f'{chalk}{plans_html(D, bank)}{alt_details}{prices_html(D, plan)}{transfer_log_html(D)}</section>')
+
+    # ---------------------------------------------------------------- spelare
+    tab_spelare = (f'<section class="tab" id="spelare" aria-label="Spelare"><h2>Spelare <small>xP GW{D.gws[0]}–{D.gws[-1]}</small></h2>'
+                   f'<div id="sp" class="jsonly"></div><div class="nojs allpp">{stat_tables}</div></section>')
+
+    # ---------------------------------------------------------------- analys
+    subnav = ('<nav class="subnav" aria-label="Analys">'
+              + "".join(f'<a href="#{a}">{t}</a>' for a, t in (("a-liga", "Ligan"), ("a-chips", "Chips"), ("a-difs", "Difs"),
+                                                               ("a-stat", "Lag"), ("a-fx", "Matcher"), ("a-acc", "Modellen"),
+                                                               ("a-src", "Källor")))
+              + "</nav>")
+    tab_analys = (f'<section class="tab" id="analys" aria-label="Analys">{subnav}'
+                  f'<div id="a-liga">{league_html}</div>{chalk}<div id="a-chips">{chip_html}</div>{chalk}'
+                  f'<div id="a-difs">{seg}<div class="posw">{dif_html}</div></div>{chalk}{stat_html}'
+                  f'{chalk}<div id="a-fx">{fx_html}</div><div id="a-acc">{acc_block}'
+                  f'<h3>Backtest <small>tidigare säsonger</small></h3><div class="card">{backtest_html(D)}</div></div>'
+                  f'{chalk}<h2 id="a-src">Datakällor <small>status i den här körningen</small></h2><div class="card">{sources_html(D)}</div></section>')
+    ico = {"ov": '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+           "lag": '<path d="M8 3l4 2 4-2 5 3-2 5-3-1v11H8V10l-3 1-2-5z"/>',
+           "byten": '<path d="M4 8h14l-4-4M20 16H6l4 4"/>',
+           "spelare": '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+           "analys": '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'}
+    tabbar = ('<nav class="tabbar" aria-label="Flikar">'
+              + "".join(f'<a href="#{t}" data-t="{t}"><svg viewBox="0 0 24 24" aria-hidden="true">{ico[t]}</svg><span>{n}</span></a>'
+                        for t, n in (("ov", "Översikt"), ("lag", "Laget"), ("byten", "Transfers"), ("spelare", "Spelare"),
+                                     ("analys", "Analys")))
+              + '<i class="tabline"></i></nav>')
     head_links = ('<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="apple-touch-icon.png">'
                   if CI else "")
     stamp = datetime.now(timezone.utc)
@@ -3867,15 +5203,20 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                f'({", ".join(esc(x) for x in D.calib.get("seasons", []))}, data: vaastav/Fantasy-Premier-League). ' if getattr(D, "calib", None) else "")
             +
             f'Fria byten {"angivet av dig" if cfg.get("_ft_manual") else "beräknat från historiken"}, '
-            f'bank {"angiven av dig" if cfg.get("_bank_manual") else "från FPL"}. Planen är ett förslag, inte en garanti.</div>')
-    return f"""<!doctype html><html lang="sv"><head><meta charset="utf-8">
+            f'bank {"angiven av dig" if cfg.get("_bank_manual") else "från FPL"}. Planen är ett förslag, inte en garanti. '
+            'Sidans storlek: __PAGE_SIZE__.</div>')
+    data_js = json_script(page_data(D, plan, bank, ft), "pdata")
+    page = f"""<!doctype html><html lang="sv"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark"><meta name="theme-color" content="#0a0c0b">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="FPL">{head_links}
 <title>FPL GW{gw0} · {esc(name)}</title><style>{font_css(D, CI)}{CSS}{image_css(D, CI)}</style></head><body>{top}<main>
-{tab_lag}{tab_liga}{tab_stats}{foot}
-</main>{tabbar}<script>{JS}</script></body></html>"""
+{tab_ov}{tab_lag}{tab_byten}{tab_spelare}{tab_analys}{foot}
+</main>{tabbar}<div id="dlg" class="dlg" hidden></div>{data_js}<script>{JS}</script></body></html>"""
+    size = len(page.encode("utf-8"))
+    data_kb = len(data_js.encode("utf-8")) / 1024
+    return page.replace("__PAGE_SIZE__", f"{size / 1024:.0f} kB, varav {data_kb:.0f} kB spelardata (JSON)")
 
 
 # ======================================================================= huvudprogram
@@ -3914,11 +5255,15 @@ def source_defaults(D):
     D.cups = {t: {} for t in D.teams}
     D.other_games = {t: [] for t in D.teams}
     D.core, D.core_ok, D.euro, D.team_pen, D.team_setxg = {}, False, {}, {}, {}
+    D.core_gw, D.stats = {}, {}
     D.sp, D.sp_odds, D.sp_eo, D.sp_priors, D.sp_gen, D.sp_eo_gen = {}, {}, {}, {}, "", ""
     D.hist_prior = {}
     D.us, D.us_ok = {}, False
     D.ref = None
     D.glob_own = {i: f(p.get("selected_by_percent")) / 100 for i, p in D.players.items()}
+
+
+STEP_ERRORS = []      # steg som misslyckades i den här körningen (visas på sidan)
 
 
 def safe(fn, *args, reset=None):
@@ -3927,6 +5272,7 @@ def safe(fn, *args, reset=None):
         return fn(*args)
     except Exception as e:
         print(f"  ! {fn.__name__} misslyckades ({type(e).__name__}: {e}) - fortsätter utan")
+        STEP_ERRORS.append((fn.__name__, f"{type(e).__name__}: {e}"[:160]))
         if reset:
             reset()
         return None
@@ -3948,14 +5294,14 @@ def main():
             if not tid:
                 print("  Hittade inget lag-ID. Skriv siffrorna, t.ex. 5180832.")
         cfg["team_id"] = tid
-        h = ask("Hur många omgångar framåt ska planen gälla (4-8)", cfg.get("horizon", 6))
+        h = ask("Hur många omgångar framåt ska planen gälla (6-8)", cfg.get("horizon", 6))
         cfg["horizon"] = int(h) if h.isdigit() else 6
         s = ask("Spelstil: 0 = Säker, 1 = Balans, 2 = Chans (klättra med difs)", cfg.get("style", "1"))
         cfg["style"] = s if s in STYLES else "1"
         a = ask("Spelare du INTE vill köpa (namn, komma emellan, Enter = inga)", ",".join(cfg.get("avoid", [])) or "")
         cfg["avoid"] = [x.strip() for x in a.split(",") if x.strip()]
         save_cfg(cfg)
-    horizon = int(clamp(int(cfg.get("horizon", 6)), 4, 8))
+    horizon = int(clamp(int(cfg.get("horizon", 6)), 6, 8))   # minst 6 omgångar (uppdraget fas 5)
     style_name, tol_move, tol_cap = STYLES.get(str(cfg.get("style", "1")), STYLES["1"])
 
     t0 = time.time()
@@ -3964,11 +5310,15 @@ def main():
     D = load_all(cfg, horizon)
     D.calib = calib
     D.use_sp = bool(cfg.get("squadpilot"))
+    if D.use_sp and CI:      # SquadPilot saknar licens: deras siffror får aldrig hamna på den publika sidan
+        print("  ! SquadPilot används bara lokalt (a-Shell), inte i GitHub - avstängt för den här körningen")
+        D.use_sp = False
     D.use_us = bool(cfg.get("understat"))
     source_defaults(D)
     POS, CLUB = D.pos, D.club
     safe(load_cups, D)
     safe(load_core, D)
+    safe(build_stats, D)
     safe(load_understat, D)
     safe(load_squadpilot, D)
     focus = focus_league(D, cfg)
@@ -4048,6 +5398,8 @@ def main():
     else:
         plan = simulate(D, ft, bank, chips_at, avoid)
 
+    print("Plan B (riskjusterad) och C (uppsida) ...")
+    D.plans = plan_variants(D, ft, bank, chips_at, avoid, plan)
     alts = top_moves(D, D.squad, bank, D.sell, avoid)
     save_xp_history(D, plan)
     sim = None
@@ -4068,7 +5420,7 @@ def main():
     for o, i in now["moves"]:
         print(f"  UT {pname(D, o)}  ->  IN {pname(D, i)}")
     if now["hits"]:
-        print(f"  Minuspoäng: -{4 * now['hits']}")
+        print(f"  Minuspoäng: -{HIT_COST * now['hits']}")
     if not now["moves"] and not now["chip"]:
         print("  Spara bytet")
     print(f"  Kapten: {pname(D, now['cap'])}   Vice: {pname(D, now['vice'])}")
