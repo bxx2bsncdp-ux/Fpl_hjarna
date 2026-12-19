@@ -52,7 +52,7 @@
 | `event`, `team_h`, `team_a`, `kickoff_time`, `finished` | Matchschema, blank- och dubbelomgångar, vila mellan matcher |
 | `team_h_difficulty`, `team_a_difficulty` | xP: reserv om lagstyrkan inte går att räkna |
 
-### Poäng per match (`event/{gw}/live`, de 10 senaste omgångarna)
+### Poäng per match (`event/{gw}/live`; modellen använder de 10 senaste, statistikdatabasen alla)
 
 | Fält | Används till |
 |---|---|
@@ -139,8 +139,33 @@ Antaganden som inte finns i API:t: minuspoäng −4 per extra byte (`HIT_COST`),
 
 `xP` i den datan används inte: den sparas efter omgången och skulle läcka facit.
 
+## Statistikdatabas (`data/raw/statistik.json`, ny i 3.3)
+
+Byggs vid varje körning för spelare med minuter. Visas inte i rapporten än (kommer i fas 6), men finns i filen.
+Fönster: senaste **3 / 4 / 5 / 6** omgångar som spelarens lag spelat, **säsong**, **hemma** och **borta**
+(hemma/borta bara för omgångar med en match). Varje fönster har `omg`, `min`, totaler (`tot`) och per 90 (`p90`).
+
+| Källa | Fält | Kategori |
+|---|---|---|
+| FPL `event/{gw}/live` (alla spelade omgångar) | `minutes`, `starts`, `goals_scored`, `assists`, `expected_goals`, `expected_assists`, `expected_goal_involvements`, `expected_goals_conceded`, `goals_conceded`, `clean_sheets`, `saves`, `penalties_saved`, `penalties_missed`, `own_goals`, `yellow_cards`, `red_cards`, `bonus`, `bps`, `defensive_contribution`, `total_points` | Offensivt, defensivt, speltid, målvakter |
+| FPL-Core-Insights `playermatchstats.csv` | `total_shots`, `shots_on_target`, `xgot`, `big_chances_missed`, `chances_created` (nyckelpassningar), `touches_opposition_box`, `tackles_won`, `interceptions`, `recoveries`, `blocks`, `clearances`, `goals_prevented` | Offensivt, defensivt, målvakter. Per 90 räknas på Core-minuterna |
+| Härlett | `npxg` = Core `xg` − 0,76 × straffmål. `dc_chans` = andel matcher där DC-gränsen nåddes | Offensivt, defensivt |
+
+**Saknas per spelare:** skott i boxen och stora chanser skapade (finns bara på lagnivå i Core `matches.csv`), fasta situationer per spelare.
+
+## Osäkerhet per spelare (ny i 3.3)
+
+Varje spelare och match får en hel poängfördelning, inte bara ett snitt:
+
+- **Delar:** mål, assist, nolla, insläppta, räddningar, DC, bonus och kort. Varje del är en Poisson- eller ja/nej-fördelning med samma snitt som i xP.
+- **Speltid:** fyra scenarier blandas: spelar inte, hoppar in (22 min), startar men under 60 min, startar 60+. Frånvaro (skada, avstängning) läggs till som 0 poäng.
+- **Osäker takt:** spelare med lite underlag får bredare fördelning. Antalet förväntade händelser (xG + xA per 90 × antal 90-minuterspass) styr hur säker takten är (gammafördelning, 7 punkter).
+- **Ut:** P10 (golv), median, P90 (tak), chans till 10+ och chans till 2+, per omgång och för hela horisonten.
+- **Etiketter:** Säker (2+ minst 85 %), Tak (10+ minst 6 %), Säker + tak (båda), Chansning (2+ under 75 % men 10+ minst 4 %). Gränserna är beskrivande, inte kalibrerade.
+- **Begränsning:** delarna antas oberoende inom en match. FPL:s ep_next och SquadPilot blandas in i xP men inte i fördelningen. Spridningen (varians/xP 2,35) ligger under övre gränsen 3,44 från kalibreringen. Om P10/P90 träffar rätt prövas i fas 4.
+
 ## Hämtas men används inte i dag
 
-- FPL-Core-Insights `playermatchstats.csv`: `big_chances_missed`, `total_shots`, `saves`, `xgot_faced`, `defensive_contributions`
+- FPL-Core-Insights `playermatchstats.csv`: `saves`, `xgot_faced`, `defensive_contributions` (`big_chances_missed` och `total_shots` finns nu i statistikdatabasen men påverkar inte xP)
 - Understat: `xA`, `shots`, `key_passes`, `games`
 - SquadPilot: allt (avstängt, repot saknar licens)

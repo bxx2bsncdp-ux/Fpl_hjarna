@@ -24,7 +24,7 @@ import json, random, os, sys, math, html, re, time, itertools, urllib.request, u
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "3.2"
+VERSION = "3.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
 DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
@@ -47,14 +47,14 @@ STYLES = {"0": ("Säker", 0.0, 0.0), "1": ("Balans", 1.0, 0.3), "2": ("Chans", 2
 
 GRUND_MAX_AGE = 3600   # bootstrap-static och fixtures hämtas högst en gång i timmen
 LIVE_GWS = 10          # antal spelade omgångar som hämtas i detalj
-DECAY_PLAYER = 0.85    # vikt per omgång bakåt för spelarform/speltid
-DECAY_START = 0.85     # vikt per omgång bakåt för startchansen
-DECAY_TEAM = 0.93      # vikt per omgång bakåt för lagstyrka
-OLDER_WEIGHT = 0.35    # vikt för säsongsdata äldre än LIVE_GWS
-PRIOR_MIN = 270        # minuter "låtsasdata" mot positionssnittet (krymper små urval)
+DECAY_PLAYER = 0.85    # vikt per omgång bakåt för spelarform/speltid. Kalibrerad (tools/kalibrera.py)
+DECAY_START = 0.85     # vikt per omgång bakåt för startchansen. Kalibrerad (tools/kalibrera.py)
+DECAY_TEAM = 0.93      # vikt per omgång bakåt för lagstyrka. Kalibrerad (tools/kalibrera.py)
+OLDER_WEIGHT = 0.35    # vikt för säsongsdata äldre än LIVE_GWS. Kalibrerad (tools/kalibrera.py)
+PRIOR_MIN = 270        # minuter "låtsasdata" mot positionssnittet (krymper små urval). Kalibrerad (tools/kalibrera.py)
 SQUAD_SHAPE = {1: 2, 2: 5, 3: 5, 4: 3}
-DISCOUNT = 0.92        # framtida omgångar är osäkrare
-EP_BLEND = 0.15        # andel av FPL:s ep_next som blandas in nästa omgång
+DISCOUNT = 0.92        # framtida omgångar är osäkrare (skador, form, byten). Antagande, prövas i fas 4
+EP_BLEND = 0.15        # andel av FPL:s ep_next nästa omgång: fångar skadenyheter modellen missar. Antagande, prövas i fas 4
 ROLL_VALUE = 1.3       # värdet av att spara ett fritt byte
 HIT_BUFFER = 1.5       # extra marginal innan ett minuspoängsbyte föreslås
 HIT_COST = 4           # minuspoäng per extra byte (FPL-regel, inte i API:t)
@@ -466,22 +466,28 @@ def load_all(cfg, horizon):
     done = sorted({fx["event"] for fx in D.finished_fx})
     D.live_gws = done[-LIVE_GWS:]
     D.last_done = done[-1] if done else 0
-    if D.live_gws:
-        print(f"Hämtar matchdata GW{D.live_gws[0]}-{D.live_gws[-1]} (sparas, går snabbt nästa gång) ...")
-    paths = {gw: f"event/{gw}/live/" for gw in D.live_gws}
-    perm = {gw: bool(D.events.get(gw, {}).get("data_checked")) for gw in D.live_gws}
+    if done:
+        print(f"Hämtar matchdata GW{done[0]}-{done[-1]} (sparas, går snabbt nästa gång) ...")
+    paths = {gw: f"event/{gw}/live/" for gw in done}       # hela säsongen: statistikdatabasen
+    perm = {gw: bool(D.events.get(gw, {}).get("data_checked")) for gw in done}
     got = fetch_many([p for gw, p in paths.items() if perm[gw]], permanent=True)
     got.update(fetch_many([p for gw, p in paths.items() if not perm[gw]], permanent=False))
-    D.live = {}
+    D.live_all = {}
     for gw, p in paths.items():
         d = got.get(p)
         if d:
-            D.live[gw] = {e["id"]: e["stats"] for e in d.get("elements", [])}
+            D.live_all[gw] = {e["id"]: e["stats"] for e in d.get("elements", [])}
+    D.live = {gw: D.live_all[gw] for gw in D.live_gws if gw in D.live_all}   # modellens fönster
     D.team_fx_count = {}  # (lag, omgång) -> antal spelade matcher
     for fx in D.finished_fx:
         for t in (fx["team_h"], fx["team_a"]):
             D.team_fx_count[(t, fx["event"])] = D.team_fx_count.get((t, fx["event"]), 0) + 1
     D.team_played = {t: sum(v for (tt, _), v in D.team_fx_count.items() if tt == t) for t in D.teams}
+    D.team_home = {}      # (lag, omgång) -> hemma? Bara omgångar med en match (dubbelomgångar delas inte upp)
+    for fx in D.finished_fx:
+        for t, h in ((fx["team_h"], True), (fx["team_a"], False)):
+            if D.team_fx_count.get((t, fx["event"])) == 1:
+                D.team_home[(t, fx["event"])] = h
 
     load_manager(D, cfg, cur)
     return D
@@ -858,15 +864,18 @@ def load_cups(D):
 
 CORE_BASE = "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/{season}/By%20Tournament/{tour}/GW{gw}/{file}"
 EURO_TOURS = ("Champions%20League", "Europa%20League", "Conference%20League")
-PEN_XG = 0.76          # xG för en straff
+PEN_XG = 0.76          # xG för en straff (vanligt värde i xG-modeller; ungefär andelen mål på straff i PL)
 CORE_SUM = ("minutes_played", "xg", "xgot", "touches_opposition_box", "big_chances_missed", "total_shots",
             "penalties_scored", "penalties_missed", "saves", "xgot_faced", "goals_prevented", "defensive_contributions")
+CORE_GW = CORE_SUM + ("shots_on_target", "chances_created", "tackles_won", "interceptions", "recoveries",
+                      "blocks", "clearances")         # sparas per omgång för statistikdatabasen
 
 
 def load_core(D):
     """Matchdata per spelare från FPL-Core-Insights: straffar, avslut, målvakter, fasta situationer och
     Europaminuter. Frivilligt: misslyckas något fortsätter planeraren utan."""
     D.core, D.core_ok, D.euro, D.team_pen, D.team_setxg = {}, False, {}, {}, {}
+    D.core_gw = {}
     first = D.deadlines.get(1)
     if not first:
         return
@@ -910,6 +919,9 @@ def load_core(D):
                 c = D.core.setdefault(i, {k: 0.0 for k in CORE_SUM})
                 for k in CORE_SUM:
                     c[k] += num(r.get(k))
+                cg = D.core_gw.setdefault(g, {}).setdefault(i, {k: 0.0 for k in CORE_GW})
+                for k in CORE_GW:
+                    cg[k] += num(r.get(k))
                 pen_att[D.club[i]] += num(r.get("penalties_scored")) + num(r.get("penalties_missed"))
         elif kind == "m":
             for r in rows:
@@ -1117,11 +1129,12 @@ def strength_prior(D):
     dfn = {t["id"]: f(t.get("strength_defence_home")) + f(t.get("strength_defence_away")) for t in T}
     if all(v > 0 for v in att.values()) and all(v > 0 for v in dfn.values()):
         ma, md = sum(att.values()) / len(att), sum(dfn.values()) / len(dfn)
-        return {t: ((att[t] / ma) ** 1.5, (md / dfn[t]) ** 1.5) for t in att}
+        return {t: ((att[t] / ma) ** 1.5, (md / dfn[t]) ** 1.5) for t in att}   # ^1,5 sprider ut FPL:s skala. Antagande
     ov = {t["id"]: (f(t.get("strength_overall_home")) + f(t.get("strength_overall_away"))) / 2 for t in T}
     if not any(ov.values()):
         return {t: (1.0, 1.0) for t in ov}
     m = sum(ov.values()) / len(ov)
+    # 12 % per steg i FPL:s samlade styrka (1-5). Antagande, bara utgångsläge som krymps bort när matcher spelas
     return {t: (clamp(1 + 0.12 * (v - m), 0.6, 1.5), clamp(1 - 0.12 * (v - m), 0.6, 1.5)) for t, v in ov.items()}
 
 
@@ -1168,7 +1181,7 @@ def team_ratings(D):
     D.mu = mu_g
     D.mu_x = mu_x
     ratio = home_g / away_g if away_g else 1.2
-    D.home = clamp(math.sqrt(ratio), 1.0, 1.2)
+    D.home = clamp(math.sqrt(ratio), 1.0, 1.2)   # hemmafördel från säsongens mål (roten delas på för och emot)
     D.att, D.dfn = {}, {}
     prior = strength_prior(D)
     for t, a in acc.items():
@@ -1178,6 +1191,7 @@ def team_ratings(D):
         att_g = (a["gf"] / a["n"]) / mu_g
         def_g = (a["ga"] / a["n"]) / mu_g
         if a["nx"] > 0 and mu_x > 0:
+            # 65 % xG, 35 % mål: xG förutsäger bättre men mål fångar kvalitet xG missar. Antagande, prövas i fas 4
             att = 0.65 * (a["xf"] / a["nx"]) / mu_x + 0.35 * att_g
             dfn = 0.65 * (a["xa"] / a["nx"]) / mu_x + 0.35 * def_g
         else:
@@ -1196,7 +1210,7 @@ def fixture_lambdas(D, team, opp, home, diff):
         lam_ag = D.mu * D.att[opp] * D.dfn[team] / hm
         am, dm = D.dfn[opp] * hm, D.att[opp] / hm
     else:
-        m = 1 + 0.12 * (3 - diff)
+        m = 1 + 0.12 * (3 - diff)        # reserv när lagstyrka saknas: FPL:s svårighet 1-5. Antagande
         hm = 1.08 if home else 0.93
         lam_for, lam_ag, am, dm = 1.4 * m * hm, 1.4 / (m * hm), m * hm, 1 / (m * hm)
     odds = getattr(D, "sp_odds", None)
@@ -1263,6 +1277,7 @@ def player_features(D):
     for pos in POS_NAME:
         ps = [p for i, p in D.players.items() if D.pos[i] == pos and f(p.get("minutes")) >= 450]
         mins = sum(f(p.get("minutes")) for p in ps) or 1.0
+        # 0,75: snittet för ordinarie (minst 450 min) överskattar en okänd spelare. Antagande, prövas i fas 4
         prior[pos] = {k: 0.75 * 90 * sum(f(p.get(k)) for p in ps) / mins for k in keys if k != "minutes"}
     dc_prior = {}
     for pos in POS_NAME:
@@ -1322,19 +1337,22 @@ def player_features(D):
         tp = max(1, D.team_played.get(team, 0))
         season_start = clamp(f(p.get("starts")) / tp, 0, 1)
         recent_start = w_st / w_tm if w_tm > 0 else season_start
+        # senaste omgångarna väger 75 %, säsongen 25 %; tak 97 % (även ordinarie vilas eller skadas). Antagande, prövas i fas 4
         pstart = clamp(0.75 * recent_start + 0.25 * season_start, 0.0, 0.97)
         if f(p.get("minutes")) == 0:
             pstart = 0.0
+        # krympning med låtsasdata (antaganden, prövas i fas 4): inhopp mot 20 %, minuter per start mot 80,
+        # andel starter med 60+ min mot 85 % (1,7 av 2)
         psub = (w_sub + 0.2) / (w_subopp + 1.0)
         asm = clamp((sm + 80.0) / (sn + 1.0), 45.0, 90.0)
         p60 = clamp((s60 + 1.7) / (s60n + 2.0), 0.3, 0.98)
         pr = dict(prior[pos])
         cr = core_rates(D, i)
         if cr and f(p.get("minutes")) < 450 and box_mean.get(pos):   # få minuter: touches i straffområdet styr xG-priorn
-            pr["expected_goals"] *= clamp(math.sqrt(cr["box90"] / box_mean[pos]), 0.6, 1.8)
+            pr["expected_goals"] *= clamp(math.sqrt(cr["box90"] / box_mean[pos]), 0.6, 1.8)   # dämpat och begränsat. Antagande
         hp = getattr(D, "hist_prior", {}).get(i)
         if hp:                                   # förra säsongen väger mer än positionssnittet
-            pr.update({k: 0.85 * v for k, v in hp.items()})
+            pr.update({k: 0.85 * v for k, v in hp.items()})   # 0,85: spelare tappar ofta lite mellan säsonger. Antagande
         prior_min = PRIOR_MIN * (2 if hp else 1)
         mins90 = (W["minutes"] + old["minutes"] + prior_min) / 90.0
 
@@ -1358,6 +1376,7 @@ def player_features(D):
             xg_mix = (1 - wu) * xg_fpl + wu * us90
         elif use_us and i not in D.us and f(p.get("minutes")) > 0:
             D.us_missing.append(i)
+        # 85 % xG, 15 % faktiska mål (fångar avslutsförmåga som xG missar). Antagande, prövas i fas 4
         xg90 = max(0.0, 0.85 * (xg_mix + pen90) + 0.15 * rate("goals_scored"))
         bonus90 = rate("bonus")
         if has["bps"] and W_BPS > 0:
@@ -1377,6 +1396,7 @@ def player_features(D):
             "yc90": rate("yellow_cards"), "rc90": rate("red_cards"),
             "dc_hit": (dch + 2.0 * dc_prior.get(pos, 0.0)) / (dcn + 2.0) if pos in DC_THRESHOLD else 0.0,
             "dc90": rate("defensive_contribution"),
+            "n90": mins90,                       # underlag i 90-minutersmatcher (egna + krympningens), för osäkerheten
             "recent_min": recent_min[-5:],
         }
     if D.us_missing:
@@ -1389,6 +1409,76 @@ def player_features(D):
                 fh.write("\n".join(names) + "\n")
         except OSError:
             pass
+
+
+STAT_WINDOWS = (3, 4, 5, 6)    # senaste N omgångar som laget spelat (blanka omgångar räknas inte)
+STAT_FPL = ("minutes", "starts", "goals_scored", "assists", "expected_goals", "expected_assists",
+            "expected_goal_involvements", "expected_goals_conceded", "goals_conceded", "clean_sheets", "saves",
+            "bonus", "bps", "defensive_contribution", "tackles", "clearances_blocks_interceptions", "recoveries",
+            "yellow_cards", "red_cards", "total_points")
+STAT_CORE = ("total_shots", "shots_on_target", "big_chances_missed", "chances_created", "touches_opposition_box",
+             "xgot", "xgot_faced", "goals_prevented", "tackles_won", "interceptions", "blocks", "clearances")
+STAT_FILE = os.path.join(CACHE, "statistik.json")
+
+
+def build_stats(D):
+    """Statistik per spelare: totalt och per 90 för senaste 3/4/5/6 omgångar, hela säsongen, hemma och borta.
+    Källor: FPL event/{gw}/live (alla fält i STAT_FPL) och FPL-Core-Insights per match (STAT_CORE, npxG).
+    Per 90 för Core-fält räknas på minuterna i matcher där Core har data. Påverkar inte xP."""
+    team_gws = {t: sorted(g for (tt, g) in D.team_fx_count if tt == t) for t in D.teams}
+    D.stats = {}
+    for i in D.players:
+        t, pos = D.club[i], D.pos[i]
+        gws = team_gws.get(t, [])
+        rows = {}
+        for g in gws:
+            s_ = D.live_all.get(g, {}).get(i)
+            c = D.core_gw.get(g, {}).get(i)
+            r = {k: f(s_.get(k)) for k in STAT_FPL} if s_ else {}
+            if c:
+                for k in STAT_CORE:
+                    r[k] = c.get(k, 0.0)
+                r["npxg"] = max(0.0, c["xg"] - PEN_XG * (c["penalties_scored"] + c["penalties_missed"]))
+                r["_cmin"] = c["minutes_played"]
+            if s_ and f(s_.get("starts")) >= 1 and D.team_fx_count.get((t, g)) == 1 and pos in DC_THRESHOLD:
+                r["_dcs"] = 1.0
+                r["_dch"] = 1.0 if f(s_.get("defensive_contribution")) >= DC_THRESHOLD[pos] else 0.0
+            rows[g] = r
+        if not any(r.get("minutes") for r in rows.values()):
+            continue
+        wins = {str(n): gws[-n:] for n in STAT_WINDOWS}
+        wins["säsong"] = gws
+        wins["hemma"] = [g for g in gws if D.team_home.get((t, g)) is True]
+        wins["borta"] = [g for g in gws if D.team_home.get((t, g)) is False]
+        out = {}
+        for name, gl in wins.items():
+            tot = {}
+            for g in gl:
+                for k, v in rows[g].items():
+                    tot[k] = tot.get(k, 0.0) + v
+            mins, cmin = tot.get("minutes", 0.0), tot.get("_cmin", 0.0)
+            w = {"omg": len(gl), "min": int(mins), "tot": {}, "p90": {}}
+            for k, v in tot.items():
+                if k.startswith("_"):
+                    continue
+                w["tot"][k] = round(v, 2)
+                den = cmin if k in STAT_CORE or k == "npxg" else mins
+                if den >= 90 and k not in ("minutes", "starts"):
+                    w["p90"][k] = round(v * 90 / den, 2)
+            if tot.get("_dcs"):
+                w["dc_chans"] = round(tot.get("_dch", 0.0) / tot["_dcs"], 3)
+            out[name] = w
+        D.stats[i] = out
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        with open(STAT_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"skapad": datetime.now(timezone.utc).isoformat(timespec="minutes"), "senast_spelad": D.last_done,
+                       "fonster": [str(n) for n in STAT_WINDOWS] + ["säsong", "hemma", "borta"],
+                       "kallor": {"fpl_live": list(STAT_FPL), "fpl_core": list(STAT_CORE) + ["npxg"]},
+                       "spelare": {str(i): v for i, v in D.stats.items()}}, fh, ensure_ascii=False, separators=(",", ":"))
+    except OSError:
+        pass
+    print(f"  Statistik: {len(D.stats)} spelare, fönster 3/4/5/6/säsong/hemma/borta")
 
 
 def availability(D, p, gw, k):
@@ -1406,18 +1496,18 @@ def availability(D, p, gw, k):
         return 0.9 if st in ("i", "s") else 1.0       # första matchen tillbaka: lite osäkert
     if st == "d":
         base = (ch if ch is not None else 75) / 100
-        return clamp(base + 0.25 * k, 0, 1)
+        return clamp(base + 0.25 * k, 0, 1)            # tveksam: +25 %-enheter per omgång framåt. Antagande
     if st == "s":
         return 0.0 if k == 0 else 1.0
     if st == "i":
         if ch:
-            return clamp(ch / 100 + 0.2 * k, 0, 1)
-        return [0.0, 0.15, 0.4, 0.6, 0.75, 0.85][min(k, 5)]
+            return clamp(ch / 100 + 0.2 * k, 0, 1)      # skadad med angiven chans: +20 %-enheter per omgång. Antagande
+        return [0.0, 0.15, 0.4, 0.6, 0.75, 0.85][min(k, 5)]   # skadad utan datum: gradvis tillbaka. Antagande
     return 1.0
 
 
 REST_DAYS = 3.2       # så här kort vila (dagar) = rotationsrisk
-REST_FACTOR = 0.88    # startchansen gånger detta för spelare som roteras ibland (startar 50-90 %)
+REST_FACTOR = 0.88    # startchansen gånger detta för spelare som roteras ibland (startar 50-90 %). Antagande, prövas i fas 4
 
 
 def rest_days(D, team):
@@ -1434,35 +1524,50 @@ def rest_days(D, team):
     return out
 
 
-def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
-    ft, pos, team, S = D.feat[i], D.pos[i], D.club[i], D.S
+SUB_MINUTES = 22.0     # förväntade minuter för en inhoppare. Antagande (snittet för inhopp i PL ligger runt 20-25 min); prövas i fas 4
+
+
+def fixture_params(D, i, opp, home, diff, rest=7.0):
+    """Modellens parametrar för en spelare i en match. Används av både xP (fixture_points) och poängfördelningen
+    (fixture_dist), så att de alltid bygger på samma tal."""
+    ft, pos, team = D.feat[i], D.pos[i], D.club[i]
     lam_for, lam_ag, att_mult, def_mult = fixture_lambdas(D, team, opp, home, diff)
     ps, p60, asm, psub = ft["pstart"], ft["p60"], ft["asm"], ft["psub"]
     if rest <= REST_DAYS and 0.5 <= ps <= 0.9:      # tätt mellan matcherna: rotationsspelare vilas oftare
         ps *= REST_FACTOR
-    em = ps * asm + (1 - ps) * psub * 22.0                          # förväntade minuter
-    app = ps * (p60 * S["long"] + (1 - p60) * S["short"]) + (1 - ps) * psub * S["short"]
-    goals = ft["xg90"] * em / 90 * att_mult
-    assists = ft["xa90"] * em / 90 * att_mult
     on = min(asm, 90) / 90
     if pos <= 2:              # MV/FÖR: spelarens egen xGC per 90 vägs in mot lagets försvar
         lam_ag *= (1 - W_XGC) + W_XGC * ft.get("xgc_rel", 1.0)
     pcs = math.exp(-lam_ag * on)
-    play60 = ps * p60
-    cs = play60 * pcs * S["cs"][pos]
-    gc = ps * e_floor_div(lam_ag * on, 2) * S["gc"][pos] if S["gc"][pos] else 0.0
-    saves = 0.0
-    if pos == 1:
-        saves = S["save"] * e_floor_div(ft["saves90"] * em / 90 * def_mult, 3)
-    dc = 0.0
-    if pos in DC_THRESHOLD and S["dc"][pos]:
-        dc = ps * clamp(ft["dc_hit"] * def_mult ** 0.25, 0, 0.95) * S["dc"][pos]
     if pos >= 3:
-        bf = att_mult ** 0.5
+        bf = att_mult ** 0.5   # bonus följer anfallsläget, dämpat (kvadratrot): antagande, prövas i fas 4
     else:
         base_cs = math.exp(-D.mu * D.dfn.get(team, 1.0) * on) if D.has_ratings else 0.3
-        bf = clamp((pcs / max(base_cs, 0.05)) ** 0.5, 0.6, 1.6)
-    bonus = ft["bonus90"] * em / 90 * bf
+        bf = clamp((pcs / max(base_cs, 0.05)) ** 0.5, 0.6, 1.6)   # MV/FÖR: bonus följer nollchansen, dämpat och begränsat
+    return {"ps": ps, "p60": p60, "asm": asm, "psub": psub, "on": on, "lam_for": lam_for, "lam_ag": lam_ag,
+            "pcs": pcs, "att": att_mult, "dfm": def_mult, "bf": bf}
+
+
+def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
+    ft, pos, S = D.feat[i], D.pos[i], D.S
+    P = fixture_params(D, i, opp, home, diff, rest)
+    ps, p60, asm, psub, on = P["ps"], P["p60"], P["asm"], P["psub"], P["on"]
+    em = ps * asm + (1 - ps) * psub * SUB_MINUTES                   # förväntade minuter
+    app = ps * (p60 * S["long"] + (1 - p60) * S["short"]) + (1 - ps) * psub * S["short"]
+    goals = ft["xg90"] * em / 90 * P["att"]
+    assists = ft["xa90"] * em / 90 * P["att"]
+    pcs = P["pcs"]
+    play60 = ps * p60
+    cs = play60 * pcs * S["cs"][pos]
+    gc = ps * e_floor_div(P["lam_ag"] * on, 2) * S["gc"][pos] if S["gc"][pos] else 0.0
+    saves = 0.0
+    if pos == 1:
+        saves = S["save"] * e_floor_div(ft["saves90"] * em / 90 * P["dfm"], 3)
+    dc = 0.0
+    if pos in DC_THRESHOLD and S["dc"][pos]:
+        # defensiva bidrag: andel starter över gränsen, lite högre mot starka anfall (^0,25: antagande, prövas i fas 4)
+        dc = ps * clamp(ft["dc_hit"] * P["dfm"] ** 0.25, 0, 0.95) * S["dc"][pos]
+    bonus = ft["bonus90"] * em / 90 * P["bf"]
     cards = (ft["yc90"] * S["yc"] + ft["rc90"] * S["rc"]) * em / 90
     total = app + goals * S["goal"][pos] + assists * S["assist"] + cs + gc + saves + dc + bonus + cards
     if detail is not None:
@@ -1473,7 +1578,197 @@ def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
         detail["_xg"] = detail.get("_xg", 0.0) + goals
         detail["_xa"] = detail.get("_xa", 0.0) + assists
         detail["_cs"] = max(detail.get("_cs", 0.0), pcs)
+        detail["_em"] = detail.get("_em", 0.0) + em
+        detail["_pstart"] = max(detail.get("_pstart", 0.0), ps)
+        play = ps + (1 - ps) * psub
+        detail["_pplay"] = 1 - (1 - detail.get("_pplay", 0.0)) * (1 - play)   # minst en match i omgången
+        detail["_n"] = detail.get("_n", 0) + 1
     return total
+
+
+# ======================================================================= poängfördelning (osäkerhet)
+
+DIST_MIN_XP = 6.0      # fördelning räknas för truppen och spelare med minst så här mycket xP över perioden (tid i a-Shell)
+DIST_PRUNE = 1e-6      # sannolikheter under detta tas bort (påverkar inte P10/P90)
+BONUS_SPLIT = (1 / 3, 1 / 3, 1 / 3)   # P(1, 2, 3 bonus | bonus > 0). Uppmätt i vaastav 2023-24 - 2025-26: 0,33/0,33/0,33
+# Etiketter (beskrivande, påverkar inte xP). Gränserna valdes från fördelningen för spelare med minst 2 xP i GW16 2026/27:
+SAFE_P2 = 0.85         # "Säker": minst 2 p med 85 % chans (ungefär de 15 % säkraste)
+TOP_P10 = 0.06         # "Tak": chans till 10+ minst 6 % (ungefär de 10 % med högst tak)
+GAMBLE_P2, GAMBLE_P10 = 0.75, 0.04    # "Chansning": under 75 % chans till 2+ men minst 4 % chans till 10+
+
+
+def _conv(a, b):
+    out = {}
+    for x, p in a.items():
+        for y, q in b.items():
+            pq = p * q
+            if pq >= DIST_PRUNE:
+                out[x + y] = out.get(x + y, 0.0) + pq
+    return out
+
+
+def _mix(parts):
+    """Blandning av fördelningar: [(vikt, fördelning), ...]."""
+    out = {}
+    for w, d in parts:
+        if w <= 0:
+            continue
+        for x, p in d.items():
+            out[x] = out.get(x, 0.0) + w * p
+    return out
+
+
+def _poisson_pts(lam, pts, kmax=4):
+    """Poäng = pts per händelse, antal ~ Poisson(lam). Svansen samlas i kmax."""
+    if lam <= 0 or pts == 0:
+        return {0: 1.0}
+    out, acc = {}, 0.0
+    for k in range(kmax):
+        q = pois(lam, k)
+        out[k * pts] = out.get(k * pts, 0.0) + q
+        acc += q
+    out[kmax * pts] = out.get(kmax * pts, 0.0) + max(0.0, 1 - acc)
+    return out
+
+
+RATE_POINTS = 7        # antal punkter i fördelningen för osäkerhet i takten
+RATE_K_STEPS = (2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)   # formparametern avrundas till närmaste steg (sparar tid)
+
+
+def rate_multipliers(k):
+    """Punkter med lika vikt för en Gamma-fördelning med snitt 1 och formparameter k (Wilson-Hilferty),
+    normerade så att snittet blir exakt 1. Ger osäkerhet i spelarens takt utan att ändra xP."""
+    from statistics import NormalDist
+    nd = NormalDist()
+    pts = []
+    for j in range(RATE_POINTS):
+        z = nd.inv_cdf((j + 0.5) / RATE_POINTS)
+        pts.append(max(0.0, 1 - 1 / (9 * k) + z / (3 * math.sqrt(k))) ** 3)
+    m = sum(pts) / len(pts)
+    return [x / m for x in pts]
+
+
+def fixture_dist(D, i, P):
+    """Poängfördelning för en match: samma delar som fixture_points, men som sannolikheter.
+    Delarna antas oberoende av varandra (mål och bonus hänger i verkligheten ihop, så taket blir något för lågt)."""
+    ft, pos, S = D.feat[i], D.pos[i], D.S
+    ps, p60, asm, psub, on = P["ps"], P["p60"], P["asm"], P["psub"], P["on"]
+
+    def attack_one(mins, g):
+        d = _poisson_pts(ft["xg90"] * mins / 90 * P["att"] * g, int(S["goal"][pos]))
+        d = _conv(d, _poisson_pts(ft["xa90"] * mins / 90 * P["att"] * g, int(S["assist"])))
+        b = ft["bonus90"] * mins / 90 * P["bf"] * g
+        pany = min(1.0, b / 2)                  # E[bonus | bonus > 0] = 2 med jämn fördelning 1/2/3
+        return _conv(d, {0: 1 - pany, 1: pany * BONUS_SPLIT[0], 2: pany * BONUS_SPLIT[1], 3: pany * BONUS_SPLIT[2]})
+
+    def attack(mins):
+        # osäker takt: samma faktor på mål, assist och bonus (de hänger ihop), snitt 1 så att xP inte ändras
+        gs = rate_points(D, i)
+        d = _mix([(1 / len(gs), attack_one(mins, g)) for g in gs])
+        yc = min(1.0, ft["yc90"] * mins / 90)
+        rc = min(1.0, ft["rc90"] * mins / 90)
+        cards = {0: (1 - yc) * (1 - rc)}
+        cards[int(S["yc"])] = cards.get(int(S["yc"]), 0.0) + yc * (1 - rc)
+        cards[int(S["rc"])] = cards.get(int(S["rc"]), 0.0) + rc
+        return _conv(d, cards)
+
+    base = attack(asm)                          # startspelare
+    if pos == 1 and S["save"]:
+        n = _poisson_pts(ft["saves90"] * asm / 90 * P["dfm"], 1, kmax=12)
+        sv = {}
+        for k, q in n.items():
+            sv[(k // 3) * int(S["save"])] = sv.get((k // 3) * int(S["save"]), 0.0) + q
+        base = _conv(base, sv)
+    if pos in DC_THRESHOLD and S["dc"][pos]:
+        pd = clamp(ft["dc_hit"] * P["dfm"] ** 0.25, 0, 0.95)
+        base = _conv(base, {0: 1 - pd, int(S["dc"][pos]): pd})
+    cs_pts, gc_pts = int(S["cs"][pos]), int(S["gc"][pos])
+    full, short = {}, {}                        # insläppta mål: nolla bara med 60+ min, avdrag oavsett
+    lam = P["lam_ag"] * on
+    for k in range(7):
+        q = pois(lam, k) if k < 6 else max(0.0, 1 - sum(pois(lam, j) for j in range(6)))
+        g = gc_pts * (k // 2)
+        full[g + (cs_pts if k == 0 else 0)] = full.get(g + (cs_pts if k == 0 else 0), 0.0) + q
+        short[g] = short.get(g, 0.0) + q
+    d60 = _conv(_conv(base, full), {int(S["long"]): 1.0})
+    dlt = _conv(_conv(base, short), {int(S["short"]): 1.0})
+    dsub = _conv(attack(SUB_MINUTES), {int(S["short"]): 1.0})
+    q_sub = (1 - ps) * psub
+    q0 = max(0.0, 1 - ps - q_sub)
+    return _mix([(q0, {0: 1.0}), (q_sub, dsub), (ps * p60, d60), (ps * (1 - p60), dlt)])
+
+
+def dist_summary(d):
+    """Median, P10, P90, chans till 10+, chans till minst 2 p och snitt för en fördelning."""
+    tot = sum(d.values()) or 1.0
+    xs = sorted(d)
+    acc, q = 0.0, {}
+    for x in xs:
+        acc += d[x] / tot
+        for name, lvl in (("p10", 0.10), ("med", 0.50), ("p90", 0.90)):
+            if name not in q and acc >= lvl - 1e-9:
+                q[name] = x
+    q["p10plus"] = sum(p for x, p in d.items() if x >= 10) / tot
+    q["p2plus"] = sum(p for x, p in d.items() if x >= 2) / tot
+    q["mean"] = sum(x * p for x, p in d.items()) / tot
+    q["var"] = sum((x - q["mean"]) ** 2 * p for x, p in d.items()) / tot
+    return q
+
+
+def player_type(q):
+    """Säker / Säker + tak / Tak / Chansning / tomt, från nästa omgångs fördelning (beskrivande, påverkar inte xP)."""
+    safe_, top = q["p2plus"] >= SAFE_P2, q["p10plus"] >= TOP_P10
+    if safe_ and top:
+        return "Säker + tak"
+    if safe_:
+        return "Säker"
+    if top:
+        return "Tak"
+    if q["p2plus"] < GAMBLE_P2 and q["p10plus"] >= GAMBLE_P10:
+        return "Chansning"
+    return ""
+
+
+def rate_points(D, i):
+    """Osäkerhet i spelarens takt som en Gamma-fördelning (snitt 1). Formparametern k = antal förväntade mål och
+    assist i underlaget (egna minuter + krympningens låtsasminuter): så ser osäkerheten ut för en Poisson-takt som
+    skattats från k händelser. Lite underlag = stor osäkerhet. Begränsad till 2-64."""
+    ft = D.feat[i]
+    k = clamp((ft["xg90"] + ft["xa90"]) * ft.get("n90", 0.0), RATE_K_STEPS[0], RATE_K_STEPS[-1])
+    k = min(RATE_K_STEPS, key=lambda x: abs(x - k))
+    cache = D.__dict__.setdefault("_rate_cache", {})
+    if k not in cache:
+        cache[k] = rate_multipliers(k)
+    return cache[k]
+
+
+def uncertainty(D):
+    """Poängfördelning per spelare och omgång (och för hela perioden) för truppen och spelare med minst
+    DIST_MIN_XP xP. Tillgänglighet och avstängningsrisk blandas in som chans till 0 p.
+    FPL:s ep_next (15 % av nästa omgångs xP) och SquadPilot ingår inte i fördelningen."""
+    D.unc, D.unc_h = {gw: {} for gw in D.gws}, {}
+    who = [i for i in D.players if i in D.squad or D.xp_h.get(i, 0) >= DIST_MIN_XP]
+    for i in who:
+        team, p = D.club[i], D.players[i]
+        hd = {0: 1.0}
+        for k, gw in enumerate(D.gws):
+            rs = D.rest[team][gw]
+            d = {0: 1.0}
+            for n, (o, h, df) in enumerate(D.fix[team][gw]):
+                P = fixture_params(D, i, o, h, df, rs[n] if n < len(rs) else 7.0)
+                d = _conv(d, fixture_dist(D, i, P))
+            a = availability(D, p, gw, k) * D.ban_ok.get(i, {}).get(gw, 1.0)
+            d = _mix([(a, d), (1 - a, {0: 1.0})])
+            D.unc[gw][i] = dist_summary(d)
+            hd = _conv(hd, d)
+        D.unc_h[i] = dist_summary(hd)
+    gw0 = D.gws[0]
+    D.ptype = {i: player_type(D.unc[gw0][i]) for i in D.unc[gw0]}
+    st = [q for i, q in D.unc[gw0].items() if q["mean"] >= 2]
+    if st:
+        D.unc_ratio = sum(q["var"] for q in st) / sum(q["mean"] for q in st)
+        print(f"  Osäkerhet: {len(who)} spelare. Varians/xP = {D.unc_ratio:.2f} (övre gräns från FPL-utfall runt "
+              f"säsongssnittet: {SIM_SCALE:.2f}; träffsäkerheten för P10/P90 prövas i fas 4)")
 
 
 YC_RULES = ((19, 5, 1), (32, 10, 2))   # gula kort t.o.m. lagets matchnummer: antal -> avstängning i så många matcher
@@ -1582,6 +1877,7 @@ def project(D):
     D.rest = {t: rest_days(D, t) for t in D.teams}
     D.xp = {gw: {} for gw in D.gws}
     D.detail = {}
+    D.parts = {gw: {} for gw in D.gws}        # xP uppdelat per spelare och omgång (före tillgänglighet)
     D.team_lam = {t: {} for t in D.teams}
     for t in D.teams:
         for gw in D.gws:
@@ -1590,16 +1886,17 @@ def project(D):
         team = D.club[i]
         for k, gw in enumerate(D.gws):
             fx = D.fix[team][gw]
-            det = {} if k == 0 else None
+            det = {}
             rs = D.rest[team][gw]
             tot = sum(fixture_points(D, i, o, h, d, det, rs[n] if n < len(rs) else 7.0) for n, (o, h, d) in enumerate(fx))
             a = availability(D, p, gw, k)
             tot *= a
+            det["_avail"] = a
+            D.parts[gw][i] = det
             if k == 0:
                 if fx:
                     tot = (1 - EP_BLEND) * tot + EP_BLEND * f(p.get("ep_next"))
-                D.detail[i] = det or {}
-                D.detail[i]["_avail"] = a
+                D.detail[i] = det
             D.xp[gw][i] = round(tot, 3)
     card_bans(D)
     safe(cs_check, D)
@@ -1614,6 +1911,8 @@ def project(D):
             else:
                 D.p0[gw][i] = clamp(1 - availability(D, p, gw, k) * plays * D.ban_ok.get(i, {}).get(gw, 1.0), 0, 1)
     D.xp_h = {i: sum(D.xp[gw][i] for gw in D.gws) for i in D.players}
+    D.unc, D.unc_h, D.ptype = {gw: {} for gw in D.gws}, {}, {}
+    safe(uncertainty, D)
     blend_squadpilot(D)
 
 # ======================================================================= ligan och difs
@@ -2496,7 +2795,7 @@ def blend_weight(acc):
 
 # ======================================================================= ligasimulering
 
-SIM_SCALE = 2.3        # spridning: variansen för en spelares poäng ≈ 2.3 × hans xP (stämmer med FPL-data)
+SIM_SCALE = 2.3        # spridning: varians ≈ SIM_SCALE × xP. Kalibrerad (tools/kalibrera.py, 3,44 i kalibrering.json)
 SIM_RUNS = 2000
 SIM_SHRINK = 0.6       # andel av skillnaden mot positionssnittet som modellen "vet" inom planperioden
 SIM_SHRINK_LATE = 0.3  # efter planperioden: alla lag byter, skador läker - skillnaderna krymper mer
@@ -2997,6 +3296,12 @@ def table(headers, rows, num=(), cls="", row_cls=None, extra=()):
         tbl = (f'<input type="checkbox" id="cols{n}" class="cols"><label for="cols{n}" class="colbtn">'
                f'<span class="a">Visa alla kolumner</span><span class="b">Visa färre kolumner</span></label>{tbl}')
     return tbl
+
+
+def unc_range(D, i, gw=None):
+    """'P10–P90' som liten text: hela perioden, eller en omgång. Tomt om fördelning saknas."""
+    q = D.unc.get(gw, {}).get(i) if gw else D.unc_h.get(i)
+    return f'<div class="s mut">{q["p10"]}–{q["p90"]}</div>' if q else ""
 
 
 def player_cell(D, i, extra=""):
@@ -3542,7 +3847,10 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                  + (f' · <span style="color:var(--yel)">{esc(cup_text(D, D.club[i], gw0))} innan</span>' if cup_text(D, D.club[i], gw0) else "")
                  + '</div></div>'
                  f'<div class="v">{xp0[i]:.1f}</div>'
-                 f'<div class="meta"><span class="pill">Mål <b>{pct(pg)}</b></span><span class="pill">Mål/assist <b>{pct(pgi)}</b></span>{share}</div>'
+                 f'<div class="meta"><span class="pill">Mål <b>{pct(pg)}</b></span><span class="pill">Mål/assist <b>{pct(pgi)}</b></span>'
+                 + (f'<span class="pill">10+ <b>{pct(D.unc[gw0][i]["p10plus"])}</b></span>'
+                    f'<span class="pill">Golv–tak <b>{D.unc[gw0][i]["p10"]}–{D.unc[gw0][i]["p90"]}</b></span>' if i in D.unc.get(gw0, {}) else "")
+                 + f'{share}</div>'
                  '</div>')
     def goal_p(i):
         det = D.detail.get(i, {})
@@ -3754,7 +4062,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             extra = [n for k, n in (("penalties_order", "straff"), ("direct_freekicks_order", "frisp."),
                                     ("corners_and_indirect_freekicks_order", "hörnor")) if p.get(k) == 1]
             net = (p.get("transfers_in_event", 0) - p.get("transfers_out_event", 0)) / 1000
-            row = [player_cell(D, i), f"<b>{D.xp_h[i]:.1f}</b>", f"{xp0[i]:.1f}", price_cell(D, i), pct(ft_["pstart"])]
+            q0 = D.unc.get(gw0, {}).get(i)
+            row = [player_cell(D, i), f"<b>{D.xp_h[i]:.1f}</b>{unc_range(D, i)}", f"{xp0[i]:.1f}", price_cell(D, i), pct(ft_["pstart"]),
+                   pct(q0["p10plus"]) if q0 else "–", esc(D.ptype.get(i, "")) or "–"]
             if sp0:
                 spr = sp0.get(i, {}).get("start")
                 row.append(pct(spr) if spr is not None else "–")
@@ -3772,7 +4082,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             row += [f"{D.xp_h[i] / (D.cost[i] / 10):.2f}", f"{D.glob_own[i] * 100:.1f}%", signed(net, 0) + "k",
                     f"<span class='mut'>{'-'.join(str(m) for m in ft_['recent_min'])}</span>", esc(", ".join(extra))]
             rows.append(row)
-        heads = ["Spelare", "xP", f"GW{gw0}", "Pris", "Start"] + (["Start (SP)"] if sp0 else []) + ["xG/90", "xA/90"] + (["DC"] if pos in DC_THRESHOLD else []) \
+        heads = ["Spelare", "xP", f"GW{gw0}", "Pris", "Start", f"10+ GW{gw0}", "Typ"] + (["Start (SP)"] if sp0 else []) + ["xG/90", "xA/90"] + (["DC"] if pos in DC_THRESHOLD else []) \
             + (["Rädd/90"] if pos == 1 else []) + (["npxG/90", "xGOT/90", "Box/90"] if D.core_ok else []) \
             + (["xGChain/90", "xGBuild/90"] if D.us_ok else []) \
             + ["xP/£", "Ägd", "Netto", "Minuter", "Fasta"]
@@ -3785,6 +4095,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                       + "</div></div>")
         if pos == 4:
             stat_html = f'<h2>Statistik <small>topp 15 · xP {nh} omg.</small></h2>' + stat_html
+    stat_html += ('<div class="note">Siffrorna under xP är golv och tak för perioden (P10–P90): 8 av 10 utfall väntas hamna '
+                  'där. 10+ = chans till minst 10 poäng nästa omgång. Typ: Säker = minst 2 p med 85 % chans, Tak = minst 6 % '
+                  'chans till 10+, Chansning = under 75 % chans till 2+ men minst 4 % till 10+. Prognoser, inte facit.</div>')
     val = [i for i in D.players if D.players[i].get("status") in ("a", "d") and D.feat[i]["pstart"] >= 0.6]
     val.sort(key=lambda i: -D.xp_h[i] / (D.cost[i] / 10))
     vrows = [[player_cell(D, i), f"<b>{D.xp_h[i] / (D.cost[i] / 10):.2f}</b>", f"{D.xp_h[i]:.1f}"] for i in val[:12]]
@@ -3959,6 +4272,7 @@ def source_defaults(D):
     D.cups = {t: {} for t in D.teams}
     D.other_games = {t: [] for t in D.teams}
     D.core, D.core_ok, D.euro, D.team_pen, D.team_setxg = {}, False, {}, {}, {}
+    D.core_gw, D.stats = {}, {}
     D.sp, D.sp_odds, D.sp_eo, D.sp_priors, D.sp_gen, D.sp_eo_gen = {}, {}, {}, {}, "", ""
     D.hist_prior = {}
     D.us, D.us_ok = {}, False
@@ -4014,6 +4328,7 @@ def main():
     POS, CLUB = D.pos, D.club
     safe(load_cups, D)
     safe(load_core, D)
+    safe(build_stats, D)
     safe(load_understat, D)
     safe(load_squadpilot, D)
     focus = focus_league(D, cfg)

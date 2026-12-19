@@ -230,5 +230,80 @@ class CardBans(unittest.TestCase):
         self.assertNotIn(1, D.yc_risk)
 
 
+class Distribution(unittest.TestCase):
+    """Poängfördelningen ska ha samma snitt som xP (samma delar), och osäkerheten i takten ska ha snitt 1."""
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        with open(os.path.join(HERE, "fixtures", "game_config_2026-27.json"), encoding="utf-8") as fh:
+            cls.S = m.scoring_table(json.load(fh)["scoring"])
+
+    def make_D(self, pos, psub=0.2):
+        D = types.SimpleNamespace(S=self.S, has_ratings=False, mu=1.4, dfn={}, pos={1: pos}, club={1: 1})
+        D.feat = {1: {"pstart": 0.85, "p60": 0.8, "asm": 82.0, "psub": psub, "xg90": 0.45, "xa90": 0.2,
+                      "bonus90": 0.5, "saves90": 3.0 if pos == 1 else 0.0, "yc90": 0.15, "rc90": 0.01,
+                      "dc_hit": 0.4 if pos in m.DC_THRESHOLD else 0.0, "xgc_rel": 1.0, "n90": 12.0}}
+        return D
+
+    def test_mean_matches_xp_all_positions(self):
+        for pos in (1, 2, 3, 4):
+            D = self.make_D(pos, psub=0.0 if pos == 1 else 0.2)
+            xp = m.fixture_points(D, 1, 2, True, 3)
+            q = m.dist_summary(m.fixture_dist(D, 1, m.fixture_params(D, 1, 2, True, 3)))
+            self.assertAlmostEqual(q["mean"], xp, delta=0.06, msg=f"position {pos}")
+
+    def test_rate_multipliers_mean_one(self):
+        for k in (2, 8, 64):
+            pts = m.rate_multipliers(k)
+            self.assertAlmostEqual(sum(pts) / len(pts), 1.0, places=9)
+        spread = lambda k: max(m.rate_multipliers(k)) - min(m.rate_multipliers(k))
+        self.assertGreater(spread(2), spread(64))        # mindre underlag = större osäkerhet
+
+    def test_summary(self):
+        q = m.dist_summary({0: 0.5, 2: 0.3, 10: 0.2})
+        self.assertEqual((q["p10"], q["med"], q["p90"]), (0, 0, 10))
+        self.assertAlmostEqual(q["p10plus"], 0.2)
+        self.assertAlmostEqual(q["p2plus"], 0.5)
+        self.assertAlmostEqual(q["mean"], 2.6)
+
+    def test_labels(self):
+        self.assertEqual(m.player_type({"p2plus": 0.9, "p10plus": 0.10}), "Säker + tak")
+        self.assertEqual(m.player_type({"p2plus": 0.9, "p10plus": 0.02}), "Säker")
+        self.assertEqual(m.player_type({"p2plus": 0.8, "p10plus": 0.07}), "Tak")
+        self.assertEqual(m.player_type({"p2plus": 0.6, "p10plus": 0.05}), "Chansning")
+        self.assertEqual(m.player_type({"p2plus": 0.8, "p10plus": 0.02}), "")
+
+
+class StatsWindows(unittest.TestCase):
+    """Statistikfönster: senaste N omgångar som laget spelat, hela säsongen och hemma/borta."""
+
+    def test_windows_and_home_away(self):
+        import tempfile
+        D = types.SimpleNamespace()
+        D.players, D.pos, D.club, D.teams = {1: {}}, {1: 3}, {1: 1}, {1: {}}
+        gws = [1, 2, 3, 4, 5, 6, 7]
+        D.team_fx_count = {(1, g): 1 for g in gws}
+        D.team_home = {(1, g): g % 2 == 1 for g in gws}          # udda omgångar hemma
+        D.live_all = {g: {1: {"minutes": 90, "starts": 1, "goals_scored": 1 if g >= 5 else 0,
+                              "expected_goals": 0.5, "defensive_contribution": 12 if g == 7 else 3}} for g in gws}
+        D.core_gw = {7: {1: {k: 0.0 for k in m.CORE_GW}}}
+        D.core_gw[7][1].update({"minutes_played": 90.0, "total_shots": 4.0, "xg": 1.0, "penalties_scored": 1.0})
+        D.last_done = 7
+        with tempfile.TemporaryDirectory() as tmp:
+            m.STAT_FILE = os.path.join(tmp, "statistik.json")
+            m.build_stats(D)
+        st = D.stats[1]
+        self.assertEqual(st["3"]["omg"], 3)
+        self.assertEqual(st["3"]["tot"]["goals_scored"], 3)                 # omgång 5, 6, 7
+        self.assertEqual(st["säsong"]["tot"]["goals_scored"], 3)
+        self.assertAlmostEqual(st["6"]["p90"]["expected_goals"], 0.5)
+        self.assertEqual(st["hemma"]["omg"], 4)                              # 1, 3, 5, 7
+        self.assertEqual(st["borta"]["omg"], 3)
+        self.assertAlmostEqual(st["säsong"]["p90"]["total_shots"], 4.0)      # per 90 på Core-minuterna
+        self.assertAlmostEqual(st["säsong"]["tot"]["npxg"], 1.0 - m.PEN_XG)  # npxG = xG minus straffar
+        self.assertAlmostEqual(st["säsong"]["dc_chans"], 1 / 7, places=3)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -53,5 +53,5 @@ Körs utan nätverk och utan FPL_MOCK. Testerna prövar rena funktioner och regl
 
     python3 -m unittest discover -s tests -v
 
-Det som testas: säljpris, fria byten (inkl. chipveckor och minuspoäng), minuspoängens kostnad, chipfönster, budget och klubbgräns, laglig elva, automatiska byten, poängregler per position och gula kort (räknas på lagets ligamatcher).
+Det som testas: säljpris, fria byten (inkl. chipveckor och minuspoäng), minuspoängens kostnad, chipfönster, budget och klubbgräns, laglig elva, automatiska byten, poängregler per position, gula kort (räknas på lagets ligamatcher), att poängfördelningens snitt stämmer med xP för alla positioner, och statistikfönstren 3/4/5/6/säsong/hemma/borta.
 
