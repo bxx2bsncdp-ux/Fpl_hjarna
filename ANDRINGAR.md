@@ -1,3 +1,22 @@
+# Ändringar i 4.1 (pågår)
+
+## Datakällor och statistik (steg 1)
+
+Undersökningen av källorna står i [KALLOR.md](KALLOR.md). xP-modellen är oförändrad: prognoserna är identiska med 4.0 på samma data (största skillnad 0,0).
+
+| Typ | Ändring |
+|---|---|
+| Fel | Tre fält i FPL-Core-Insights är tomma den här säsongen: `big_chances_missed`, `defensive_contributions` och `tackles`. 4.0 summerade dem som 0. Nu tas tomma fält inte med, och de visas som tomma på sidan och i databasen. |
+| Fel | **Understat:** när hämtningen misslyckades använde 4.0 en äldre sparad kopia i modellen. Nu används en gammal kopia aldrig som aktuell data. Sidan visar "Saknas" och datum för senaste lyckade hämtning. |
+| Fel | **Träffsäkerhet:** räknades bara för spelare som spelade, så missar för skadade och petade syntes inte. Nu räknas alla med en prognos, även med 0 minuter. Felet för bara de som spelade och Brier för chansen till 0 minuter visas också. |
+| Fel | **FPL-Core-Insights helt nere** (bara 404-svar) visades som "Inte använd". Nu visas "Saknas". |
+| Förbättring | Fält som redan fanns i FPL-Core-Insights läses nu: `xa`, mål och assist (`core_goals`, `core_assists`), `touches`, `final_third_passes`, `accurate_crosses`, `aerial_duels_won`, `duels_won`, `headed_clearances`, `dribbled_past`, och målvakternas `saves_inside_box`, `high_claim`, `sweeper_actions` och `goals_conceded`. |
+| Förbättring | **Källspårning:** varje fält i statistikdatabasen har källa, typ (observerad eller beräknad) och täckning. Fält med samma namn i två källor får prefix och blandas aldrig ihop. Värden sparas per omgång som historik. |
+| Förbättring | **Lagstatistik** från FPL:s matcher och Core `matches.csv`: xG, npxG, skott, stora chanser och touches i boxen, för och emot. Mål, insläppta och nollor. För senaste 4 och 6 matcher, säsong, hemma och borta. Visas i Analys. |
+| Förbättring | **Spelardetaljen:** ny tabell "Statistik per källa" med xG och xA från FPL, FPL-Core-Insights och Understat sida vid sida, plus skott, chanser och defensiva fält, för senaste 6 och säsong. |
+| Förbättring | **Källtabellen** visar antal spelare med data och antal fält per källa, och vilka fält som är tomma i källan. |
+| Förbättring | Understat läses före statistikdatabasen, så att dess värden kan visas separat. |
+
 # Ändringar från 3.1 till 4.0
 
 Varje punkt är märkt med en av tre typer:

@@ -139,19 +139,39 @@ Antaganden som inte finns i API:t: minuspoäng −4 per extra byte (`HIT_COST`),
 
 `xP` i den datan används inte: den sparas efter omgången och skulle läcka facit.
 
-## Statistikdatabas (`data/raw/statistik.json`, ny i 3.3)
+## Statistikdatabas (`data/raw/statistik.json`, ny i 3.3, utbyggd i 4.1)
 
-Byggs vid varje körning för spelare med minuter. Visas inte i rapporten än (kommer i fas 6), men finns i filen.
+Byggs vid varje körning för spelare med minuter. Påverkar inte xP. Visas i spelardetaljen ("Statistik per källa") och i Analys ("Lagstatistik").
 Fönster: senaste **3 / 4 / 5 / 6** omgångar som spelarens lag spelat, **säsong**, **hemma** och **borta**
 (hemma/borta bara för omgångar med en match). Varje fönster har `omg`, `min`, totaler (`tot`) och per 90 (`p90`).
+Per 90 räknas på källans egna minuter: FPL:s minuter för FPL-fält och Core-minuterna för Core-fält.
+
+**Källspårning (4.1).** Filen innehåller:
+- `falt`: för varje fält källan, typen (`observerad` eller `beräknad`), täckningen i källan och hur beräknade fält räknas.
+- `kallor`: status, senaste hämtning och felmeddelande per källa, och för Understat datum för senaste lyckade hämtning.
+- `per_omgang`: värden per spelare och omgång, som historik.
+- `lag`: lagstatistik.
+- `tomma_falt`: fält som är tomma i källan den här säsongen. De tas inte med, så att de inte ser ut som 0.
+
+Identifierare är FPL:s spelar-ID och lag-ID. FPL-Core-Insights använder samma ID. Understat kopplas via namn och lag. Vid flera möjliga träffar kopplas ingen, så det blir inga dubbla spelare.
 
 | Källa | Fält | Kategori |
 |---|---|---|
-| FPL `event/{gw}/live` (alla spelade omgångar) | `minutes`, `starts`, `goals_scored`, `assists`, `expected_goals`, `expected_assists`, `expected_goal_involvements`, `expected_goals_conceded`, `goals_conceded`, `clean_sheets`, `saves`, `penalties_saved`, `penalties_missed`, `own_goals`, `yellow_cards`, `red_cards`, `bonus`, `bps`, `defensive_contribution`, `total_points` | Offensivt, defensivt, speltid, målvakter |
-| FPL-Core-Insights `playermatchstats.csv` | `total_shots`, `shots_on_target`, `xgot`, `big_chances_missed`, `chances_created` (nyckelpassningar), `touches_opposition_box`, `tackles_won`, `interceptions`, `recoveries`, `blocks`, `clearances`, `goals_prevented` | Offensivt, defensivt, målvakter. Per 90 räknas på Core-minuterna |
-| Härlett | `npxg` = Core `xg` − 0,76 × straffmål. `dc_chans` = andel matcher där DC-gränsen nåddes | Offensivt, defensivt |
+| FPL `event/{gw}/live` (alla spelade omgångar) | `minutes`, `starts`, `goals_scored`, `assists`, `expected_goals`, `expected_assists`, `expected_goal_involvements`, `expected_goals_conceded`, `goals_conceded`, `clean_sheets`, `saves`, `bonus`, `bps`, `defensive_contribution`, `tackles`, `clearances_blocks_interceptions`, `recoveries`, `yellow_cards`, `red_cards`, `total_points` | Offensivt, defensivt, speltid, målvakter |
+| FPL-Core-Insights `playermatchstats.csv` | `xg`, `xa`, `total_shots`, `shots_on_target`, `xgot`, `chances_created`, `touches_opposition_box`, `touches`, `final_third_passes`, `accurate_crosses`, `tackles_won`, `interceptions`, `recoveries`, `blocks`, `clearances`, `headed_clearances`, `aerial_duels_won`, `duels_won`, `dribbled_past`, `xgot_faced`, `goals_prevented`, `saves_inside_box`, `high_claim`, `sweeper_actions`, och med prefix `core_goals`, `core_assists`, `core_goals_conceded`, `core_tackles` | Offensivt, defensivt, målvakter |
+| Understat (bara när hämtningen lyckats den här omgången) | `us_xg`, `us_npxg`, `us_xa`, `us_shots`, `us_key_passes`, `us_xgchain`, `us_xgbuildup` (säsong) | Offensivt, egen xG-modell |
+| Beräknat | `npxg` = Core `xg` − 0,76 × straffar. `core_xgi` = Core `xg` + `xa`. `dc_chans` = andel matcher där DC-gränsen nåddes | Offensivt, defensivt |
 
-**Saknas per spelare:** skott i boxen och stora chanser skapade (finns bara på lagnivå i Core `matches.csv`), fasta situationer per spelare.
+**Lagstatistik (`lag`, ny i 4.1).** Snitt per match för senaste 4 och 6 matcher, säsong, hemma och borta. Matcher utan värde räknas inte in, och `n` visar antalet matcher med värde när något saknas.
+
+| Källa | Fält (för och emot) |
+|---|---|
+| FPL `fixtures` | mål, insläppta mål, nolla |
+| FPL-Core-Insights `matches.csv` | `expected_goals_xg`, `non_penalty_xg`, `xg_open_play`, `xg_set_play`, `xg_on_target_xgot`, `total_shots`, `shots_on_target`, `shots_inside_box`, `shots_outside_box`, `big_chances`, `big_chances_missed`, `touches_in_opposition_box` |
+
+**Tomma i källan 2026-27:** Core `big_chances_missed` (per spelare), `defensive_contributions` och `tackles`. FPL:s egna `defensive_contribution` och `tackles` används.
+
+**Saknas per spelare:** skott i och utanför boxen och stora chanser skapade (finns bara på lagnivå), straffansvar utöver FPL:s `penalties_order`, skadehistorik.
 
 ## Osäkerhet per spelare (ny i 3.3)
 
@@ -192,8 +212,9 @@ Resultat i `BACKTEST.md` och `data/processed/backtest.json`. Godkända ändringa
 
 Sparade prognoser (`data/processed/prognoser/xp_gw*.json`) innehåller från 3.4 även `pstart`, `p0`, `em` och `unc` (P10, median, P90, 10+), så att samma mått kan räknas på sanna prognoser.
 
-## Hämtas men används inte i dag
+## Hämtas men används inte i xP
 
-- FPL-Core-Insights `playermatchstats.csv`: `saves`, `xgot_faced`, `defensive_contributions` (`big_chances_missed` och `total_shots` finns nu i statistikdatabasen men påverkar inte xP)
-- Understat: `xA`, `shots`, `key_passes`, `games`
-- SquadPilot: allt (avstängt, repot saknar licens)
+- FPL-Core-Insights `playermatchstats.csv`: allt utom `xg`, straffar, `touches_opposition_box` och `minutes_played` finns i statistikdatabasen men påverkar inte xP. Varje nytt fält måste först visa i backtesten att det gör prognoserna bättre.
+- FPL-Core-Insights `matches.csv`: lagstatistiken påverkar inte lagstyrkan i modellen.
+- Understat: `xA`, `shots`, `key_passes`, `xGChain`, `xGBuildup` visas men påverkar inte xP.
+- SquadPilot: allt (avstängt, repot saknar licens).

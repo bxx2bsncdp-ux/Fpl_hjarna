@@ -1,3 +1,20 @@
+# Testresultat 4.1 (pågår): datakällor och statistik
+
+Körda 2026-12-19 med Python 3.13 och 3.9.25.
+
+| Test | Resultat |
+|---|---|
+| Enhetstester, `python3 -m unittest discover -s tests` | 56 av 56 OK på 3.13 och 3.9 (48 gamla och 8 nya i `tests/test_kallor.py`) |
+| Hel körning med nät, `python3 fpl_planer.py snabb` | OK, 8 s, samma förslag som 4.0 (Evanilson → Calvert-Lewin, kapten Haaland) |
+| Hel körning på Python 3.9 | OK |
+| xP 4.0 mot 4.1 på samma sparade data (`FPL_MOCK`) | Största skillnad 0,0: modellen är orörd |
+| FPL-Core-Insights nere (fel adress, ingen cache) | Körningen går klart med samma förslag. Sidan visar "Saknas: ingen spelardata hittades". Statistiken visar bara FPL-fält (20) |
+| Understat nere ("We will come back soon") | Fortsätter utan. Sidan visar "Saknas, aldrig hämtad. Används inte i modellen" |
+| Understat nere med en gammal kopia (test) | Kopian används inte. Datum för senaste lyckade hämtning visas |
+| Sidan i Playwright, 390 och 320 px | Inget sidledsspill, inga JavaScript-fel, inga knappar under 44 px. "Statistik per källa" öppnas i spelardetaljen, och "Lagstatistik" finns i Analys |
+
+Nya tester: källorna hålls isär när fält har samma namn i FPL och Core, tomma fält tas inte med, varje fält har källa, typ och täckning, Understat syns bara när hämtningen är aktuell, lagstatistik med fönster och saknade värden, gammal Understat-kopia används inte, träffsäkerheten räknar spelare med 0 minuter, och statistiken per källa filtreras på position.
+
 # Testresultat 4.0
 
 Körda 2026-12-19 på 3.6, som är samma kod som 4.0 utom versionsnumret. Enhetstesterna är körda igen på 4.0. Körningarna gjordes på sparad data (`data/raw/`, `data/raw/vaastav/`), med Python 3.13 och 3.9.
