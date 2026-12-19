@@ -24,7 +24,7 @@ import json, random, os, sys, math, html, re, time, itertools, urllib.request, u
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "3.4"
+VERSION = "3.5"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
 DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
@@ -63,7 +63,10 @@ TEAM_SOURCE = "egen"   # matchsvårighet: "egen" (lagstyrka från xG och mål) e
 FDR_SLOPE = 0.12       # förväntade mål ändras så här mycket per steg i FPL:s svårighet. Backtestas
 XA_SHARE = 0.85        # assist-takt: andel xA (resten: faktiska assist)
 TEAM_XG_W = 0.65       # lagstyrka: andel xG (resten: faktiska mål)
-ROLL_VALUE = 1.3       # värdet av att spara ett fritt byte
+ROLL_VALUE = 1.3       # värdet av att spara det första fria bytet (från 1 till 2). Antagande: kan inte backtestas utan
+                       # att spela om hela säsonger med byten
+ROLL_DECAY = 0.7       # varje ytterligare sparat byte är värt så här mycket av det förra (1,3 → 0,91 → 0,64 → 0,45).
+                       # Antagande: ju fler sparade, desto troligare att de inte behövs eller går förlorade
 HIT_BUFFER = 1.5       # extra marginal innan ett minuspoängsbyte föreslås
 HIT_COST = 4           # minuspoäng per extra byte (FPL-regel, inte i API:t)
 MIN_GAIN = 0.6         # minsta vinst (xP över perioden) för ett byte
@@ -2241,6 +2244,76 @@ def bench_cover(xi, bench, pts, p0):
     return v
 
 
+AUTOSUB_MAX_UNC = 8    # så många osäkra spelare (av 15) räknas exakt, 2^8 = 256 scenarier; övriga räknas med sitt snitt
+
+
+def autosub_exact(xi, bench, pts, p0):
+    """Förväntade poäng för elvan med FPL:s automatiska byten, räknat exakt över scenarier (utan kapten):
+    - flera startspelare kan utebli samtidigt, och bänkspelare kan också utebli (då tas nästa i bänkordningen)
+    - målvakt byts bara mot bänkens målvakt; utespelare byts i bänkordning bara om elvan blir laglig
+    - startspelare behandlas i ordningen MV, FÖR, MIT, ANF (som FPL)
+    pts = xP (inklusive risken att inte spela), p0 = chans att inte spela alls. Spelarna antas oberoende."""
+    p0 = p0 or {}
+    players = list(xi) + list(bench)
+    q = {i: clamp(p0.get(i, 0.0), 0.0, 1.0) for i in players}
+    unc = sorted((i for i in players if 0.01 < q[i] < 0.999), key=lambda i: -q[i])[:AUTOSUB_MAX_UNC]
+    out_always = {i for i in players if q[i] >= 0.999}
+    cond = {i: (pts[i] / (1 - q[i]) if i in unc else pts[i]) for i in players}   # poäng givet att han spelar
+    xi_order = sorted(xi, key=lambda i: POS[i])
+    gk_bench = [b for b in bench if POS[b] == 1]
+    out_bench = [b for b in bench if POS[b] != 1]
+    total = 0.0
+    n = len(unc)
+    for mask in range(1 << n):
+        pr = 1.0
+        absent = set(out_always)
+        for k, i in enumerate(unc):
+            if mask >> k & 1:
+                absent.add(i)
+                pr *= q[i]
+            else:
+                pr *= 1 - q[i]
+        if pr < 1e-9:
+            continue
+        field = [i for i in xi_order if i not in absent]
+        used = set()
+        for o in xi_order:
+            if o not in absent:
+                continue
+            pool = gk_bench if POS[o] == 1 else out_bench
+            for b in pool:
+                if b in absent or b in used:
+                    continue
+                if POS[o] == 1 or _formation_possible(field + [b]):
+                    field.append(b)
+                    used.add(b)
+                    break
+        total += pr * sum(cond[i] for i in field)
+    return total
+
+
+def _formation_possible(field):
+    """Ett inhopp godkänns om elvan kan bli laglig: inga positioner över max (5 FÖR, 5 MIT, 3 ANF) och
+    minimikraven (3 FÖR, 2 MIT, 1 ANF) går fortfarande att nå med de platser som är kvar."""
+    c = {1: 0, 2: 0, 3: 0, 4: 0}
+    for i in field:
+        c[POS[i]] += 1
+    if c[2] > 5 or c[3] > 5 or c[4] > 3 or c[1] > 1:
+        return False
+    need = max(0, 3 - c[2]) + max(0, 2 - c[3]) + max(0, 1 - c[4])
+    open_slots = 11 - len(field)
+    return need <= open_slots
+
+
+def captain_exact(cap, vice, pts, p0):
+    """Kaptenens extra poäng: kaptenen om han spelar, annars vicekaptenen om han spelar (FPL:s regel)."""
+    p0 = p0 or {}
+    qc, qv = clamp(p0.get(cap, 0.0), 0, 1), clamp(p0.get(vice, 0.0), 0, 1)
+    cc = pts[cap] / (1 - qc) if qc < 0.999 else 0.0
+    cv = pts[vice] / (1 - qv) if qv < 0.999 else 0.0
+    return (1 - qc) * cc + qc * (1 - qv) * cv
+
+
 def gw_points(ids, sel, pts, chip=None, p0=None):
     xi, bench, cap, _ = best_xi(ids, sel)
     s = sum(pts[i] for i in xi) + pts[cap] * (2 if chip == "3xc" else 1)
@@ -2451,12 +2524,14 @@ def pair_moves(D, before, after):
 
 
 def move_cost(D, ft, used):
-    """Vad nästa byte kostar: minuspoäng om de fria är slut, annars värdet av att spara bytet."""
+    """Vad nästa byte kostar: minuspoäng om de fria är slut, annars värdet av att spara bytet. Värdet avtar med
+    antalet sparade byten: att gå från 1 till 2 fria är värt mest, att gå från 4 till 5 minst."""
     if used >= ft:
         return HIT_COST + HIT_BUFFER
-    if ft - used + 1 > D.max_ft:      # byte som annars skulle gå förlorat
+    n_next = ft - used + 1            # fria byten nästa omgång om det här bytet sparas
+    if n_next > D.max_ft:             # byte som annars skulle gå förlorat
         return 0.0
-    return ROLL_VALUE
+    return ROLL_VALUE * ROLL_DECAY ** max(0, n_next - 2)
 
 
 def simulate(D, ft, bank, chips_at, avoid):
@@ -2478,7 +2553,7 @@ def simulate(D, ft, bank, chips_at, avoid):
             play = fh
         else:
             used, moves = 0, []
-            while used < ft + 1 and used < 4:
+            while used < 15:              # ingen godtycklig gräns: så länge nettovinsten är positiv (högst hela truppen)
                 b1, b2 = search_moves(D, squad, bank, sell, k, avoid=avoid)
                 c1 = move_cost(D, ft, used)
                 c2 = c1 + move_cost(D, ft, used + 1)
@@ -2502,20 +2577,89 @@ def simulate(D, ft, bank, chips_at, avoid):
             step.update(moves=moves, hits=hits)
             ft = min(D.max_ft, max(0, ft - used) + 1)
             play = squad
-        xp = D.xp[gw]
-        xi, bench, _, _ = best_xi(play, xp)
-        cap, vice = pick_captain(D, xi, xp, safe=(chip == "3xc"))
-        pts = sum(xp[i] for i in xi) + xp[cap] * (2 if chip == "3xc" else 1)
-        if chip == "bboost":
-            pts += sum(xp[i] for i in bench)
-        else:
-            pts += bench_cover(xi, bench, xp, D.p0[gw])
+        xp, sel = D.xp[gw], D.val[gw]
+        xi, bench, _, _ = best_xi(play, sel)          # plan B/C väljer elva och kapten på sina egna värden
+        cap, vice = pick_captain(D, xi, sel, safe=(chip == "3xc"))
+        base = autosub_exact(xi, bench, xp, D.p0[gw])  # elvan + automatiska byten, exakt
+        capb = captain_exact(cap, vice, xp, D.p0[gw])  # kaptenens extra poäng, vicekaptenen om han inte spelar
+        all15 = sum(xp[i] for i in xi + bench)
+        pts = (all15 if chip == "bboost" else base) + capb * (2 if chip == "3xc" else 1)
+        order = sorted(xi, key=lambda i: -xp[i])
+        safe_cap = captain_exact(order[0], order[1], xp, D.p0[gw])
         step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(play),
                     pts=pts - HIT_COST * step["hits"], bench_pts=sum(xp[i] for i in bench),
-                    cap_pts=xp[cap], safe_cap_pts=max(xp[i] for i in xi))
+                    bb_extra=all15 - base,             # Bench Boost: bara det som inte redan kommer via automatiska byten
+                    autosub_pts=base - sum(xp[i] for i in xi),
+                    cap_pts=capb, safe_cap_pts=safe_cap)
         step["ft_after"] = ft
         plan.append(step)
     return plan
+
+
+# ======================================================================= tre planer (A, B, C)
+
+RISK_B = 0.06          # plan B: avdrag per poäng² varians (medel-varians). Ett val av hur försiktig planen ska vara,
+                       # inte en skattning: kan inte kalibreras, bara visas tydligt
+UP_C = 0.35            # plan C: andel av taket över snittet (P90 − xP) som räknas, gånger (1 − ägande i ligan)
+PLAN_INFO = {"A": ("Högst xP", "Flest förväntade poäng."),
+             "B": ("Riskjusterad", "Straffar spelare med stor spridning (rotation, skaderisk, allt-eller-inget)."),
+             "C": ("Uppsida", "Värderar tak hos spelare som få i ligan har: för att klättra.")}
+
+
+def player_var(D, gw, i):
+    """Varians för spelarens poäng i omgången: från poängfördelningen om den finns, annars varians/xP-kvoten."""
+    q = D.unc.get(gw, {}).get(i)
+    if q:
+        return q["var"]
+    return getattr(D, "unc_ratio", SIM_SCALE) * max(D.xp[gw].get(i, 0.0), 0.0)
+
+
+def player_p90(D, gw, i):
+    q = D.unc.get(gw, {}).get(i)
+    if q:
+        return float(q["p90"])
+    return D.xp[gw].get(i, 0.0) + 1.2816 * math.sqrt(player_var(D, gw, i))
+
+
+def variant_values(D, kind):
+    """Urvalsvärden för plan B och C (planens poäng räknas alltid i vanlig xP)."""
+    out = {}
+    for gw in D.gws:
+        xp = D.xp[gw]
+        if kind == "B":
+            out[gw] = {i: v - RISK_B * player_var(D, gw, i) for i, v in xp.items()}
+        else:
+            out[gw] = {i: v + UP_C * max(0.0, player_p90(D, gw, i) - v) * (1 - min(eo_of(D, i), 1.0))
+                       for i, v in xp.items()}
+    return out
+
+
+def team_spread(D, step):
+    """Spridning för lagets poäng i omgången (normalapproximation): sd, golv (P10), tak (P90) och snittägande i ligan."""
+    gw = step["gw"]
+    var = sum(player_var(D, gw, i) for i in step["xi"]) + 3 * player_var(D, gw, step["cap"])   # kaptenen räknas dubbelt
+    if step["chip"] == "3xc":
+        var += 5 * player_var(D, gw, step["cap"])
+    if step["chip"] == "bboost":
+        var += sum(player_var(D, gw, i) for i in step["bench"])
+    sd = math.sqrt(max(var, 0.0))
+    eo = sum(min(eo_of(D, i), 1.0) for i in step["xi"]) / 11
+    return {"sd": sd, "p10": step["pts"] - 1.2816 * sd, "p90": step["pts"] + 1.2816 * sd, "eo": eo}
+
+
+def plan_variants(D, ft, bank, chips_at, avoid, plan_a):
+    """Plan B och C med samma chips som plan A. Snabbsökningen används (solvern bara för A)."""
+    out = {"A": plan_a}
+    keep = D.val
+    for kind in ("B", "C"):
+        D.val = variant_values(D, kind)
+        try:
+            out[kind] = simulate(D, ft, bank, chips_at, avoid)
+        except Exception as e:
+            print(f"  ! plan {kind} kunde inte räknas ({e})")
+        finally:
+            D.val = keep
+    return out
 
 
 # ======================================================================= open-fpl-solver (valfri huvudmotor)
@@ -2577,7 +2721,8 @@ def solver_settings(D, ft, bank, chips_at, avoid, vals=None):
         "datasource": SOLVER_NAME, "team_data": "json_string", "team_json": json.dumps(team), "team_id": D.team_id,
         "horizon": len(D.gws), "decay_base": 0.9,
         "ft_value_list": {"2": 2.0, "3": 1.6, "4": 1.3, "5": 1.1}, "ft_use_penalty": 0.2,
-        "hit_cost": 4, "weekly_hit_limit": 2, "hit_limit": 3, "no_transfer_last_gws": 0, "xmin_lb": 200,
+        # ingen godtycklig gräns för minuspoäng (fas 5): bara kostnaden HIT_COST per extra byte avgör
+        "hit_cost": HIT_COST, "weekly_hit_limit": 15, "hit_limit": 15 * len(D.gws), "no_transfer_last_gws": 0, "xmin_lb": 200,
         "chip_limits": chip_limits, "allowed_chip_gws": allowed, "use_wc": [], "use_bb": [], "use_fh": [], "use_tc": [],
         "num_iterations": 3, "iteration_criteria": "this_gw_transfer_in_out", "secs": 90, "gap": 0.005,
         "banned": list(avoid), "locked": [], "keep_top_ev_percent": 10, "ev_per_price_cutoff": 20,
@@ -2604,11 +2749,15 @@ def plan_from_squads(D, ft, bank, weeks):
             xi, bench, _, _ = best_xi(squad, xp)
         cap = w["cap"] if w["cap"] in xi else pick_captain(D, xi, xp)[0]
         vice = w["vice"] if w["vice"] in xi and w["vice"] != cap else max((i for i in xi if i != cap), key=lambda i: xp[i])
-        pts = sum(xp[i] for i in xi) + xp[cap] * (2 if chip == "3xc" else 1)
-        pts += sum(xp[i] for i in bench) if chip == "bboost" else bench_cover(xi, bench, xp, D.p0[gw])
+        base_p = autosub_exact(xi, bench, xp, D.p0[gw])
+        capb = captain_exact(cap, vice, xp, D.p0[gw])
+        all15 = sum(xp[i] for i in xi + bench)
+        pts = (all15 if chip == "bboost" else base_p) + capb * (2 if chip == "3xc" else 1)
+        order = sorted(xi, key=lambda i: -xp[i])
         bank = w.get("bank", bank)
         step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(squad), pts=pts - HIT_COST * hits,
-                    bench_pts=sum(xp[i] for i in bench), cap_pts=xp[cap], safe_cap_pts=max(xp[i] for i in xi))
+                    bench_pts=sum(xp[i] for i in bench), bb_extra=all15 - base_p, autosub_pts=base_p - sum(xp[i] for i in xi),
+                    cap_pts=capb, safe_cap_pts=captain_exact(order[0], order[1], xp, D.p0[gw]))
         if chip in ("wildcard", "freehit"):
             ft_next = ft
         else:
@@ -2691,7 +2840,7 @@ def chip_values(D, plan, avoid):
     for k, st in enumerate(plan):
         gw = st["gw"]
         xp = D.xp[gw]
-        vals["bboost"][gw] = st["bench_pts"]
+        vals["bboost"][gw] = st.get("bb_extra", st["bench_pts"])    # utöver normala automatiska byten
         vals["3xc"][gw] = st["safe_cap_pts"]
         base_pts = gw_points(st["squad"], D.val[gw], xp, p0=D.p0[gw])
         sell = {i: D.sell.get(i, D.cost[i]) for i in st["squad"]}
@@ -2767,10 +2916,16 @@ def assign_chips(D, vals, far=None):
         g = best.get((it[0], it[1]))
         allv = {x: vals[it[0]].get(x, 0) for x in it[3]}
         allv.update({x: v for x, v in far.get(it[0], {}).items() if it[1] <= x <= it[2]})
-        top = max(allv, key=allv.get) if allv else None
+        ranked = sorted(allv, key=lambda x: -allv[x])
+        top = ranked[0] if ranked else None
+        second = ranked[1] if len(ranked) > 1 else None
+        val = vals[it[0]].get(g, 0) if g else None
         info.append({"chip": it[0], "start": it[1], "stop": it[2], "gw": g,
-                     "value": vals[it[0]].get(g, 0) if g else None,
+                     "value": val,
                      "best_gw": top, "best_val": allv.get(top) if top else None,
+                     "second_gw": second, "second_val": allv.get(second) if second else None,
+                     # alternativkostnad: vad chipet väntas ge om det sparas (0 om det går ut inom planen)
+                     "net": (val - it[4]) if g else None,
                      "expires": it[5], "reserve": it[4]})
     chips_at = {v: k[0] for k, v in best.items() if v is not None}
     return chips_at, info
@@ -3593,6 +3748,110 @@ def alt_paths(D, plan):
             'visa fler poäng men vara sämre när senare omgångar väger mindre.</div></div></details>')
 
 
+def plans_html(D, bank0):
+    """Plan A, B och C: byten per omgång med nettokostnad, bank, minuspoäng och poäng, och vad B/C avstår mot A."""
+    P = getattr(D, "plans", None) or {}
+    if len(P) < 2:
+        return ""
+    A = P["A"]
+    tot_a = sum(st["pts"] for st in A)
+    summary, details = [], ""
+    for kind in ("A", "B", "C"):
+        pl = P.get(kind)
+        if not pl:
+            continue
+        name, desc = PLAN_INFO[kind]
+        sp = [team_spread(D, st) for st in pl]
+        tot = sum(st["pts"] for st in pl)
+        floor = sum(x["p10"] for x in sp) / len(sp)
+        ceil_ = sum(x["p90"] for x in sp) / len(sp)
+        eo = sum(x["eo"] for x in sp) / len(sp)
+        summary.append([f"<b>{kind}</b> {esc(name)}", f"{tot:.1f}", "–" if kind == "A" else f"{tot - tot_a:+.1f}",
+                        f"{floor:.1f}", f"{ceil_:.1f}", f"{eo * 100:.0f} %"])
+        rows, prev_bank = [], bank0
+        for st, x in zip(pl, sp):
+            if st["chip"] == "freehit":
+                what, net = "Free Hit: " + ", ".join(f"{pname(D, o)} → {pname(D, i)}" for o, i in st["moves"]), "–"
+            else:
+                what = ", ".join(f"{pname(D, o)} → {pname(D, i)}" for o, i in st["moves"]) or "spara"
+                if st["chip"] == "wildcard":
+                    what = "Wildcard: " + what
+                net = f'{(prev_bank - st["bank"]) / 10:+.1f}' if st["moves"] else "0.0"
+                prev_bank = st["bank"]
+            chip = f" ({CHIP_NAME[st['chip']]})" if st["chip"] in ("bboost", "3xc") else ""
+            rows.append([f"GW{st['gw']}", esc(what) + chip, net, money(st["bank"]), str(-HIT_COST * st["hits"]) if st["hits"] else "0",
+                         f"{st['pts']:.1f}", f"{x['p10']:.0f}–{x['p90']:.0f}", esc(pname(D, st["cap"]))])
+        vs = "" if kind == "A" else (f' Avstår {tot_a - tot:.1f} xP mot plan A' if tot < tot_a else f' {tot - tot_a:+.1f} xP mot plan A')
+        details += (f'<details{" open" if kind == "A" else ""}><summary>Plan {kind}: {esc(name)} <small>{tot:.0f} xP</small></summary>'
+                    f'<div class="in"><div class="s mut">{esc(desc)}{esc(vs)}.</div>'
+                    + table(["Omg.", "Byten", "Kostnad £m", "Bank", "Minus", "xP", "P10–P90", "Kapten"], rows, num=(2, 3, 4, 5), cls="stick")
+                    + '</div></details>')
+    head = table(["Plan", "xP", "Mot A", "Golv/omg.", "Tak/omg.", "Ägande i ligan"], summary, num=(1, 2, 3, 4, 5))
+    note = ("<div class=\"note\">Kostnad = vad bytena drar från banken (minus = pengar tillbaka). Alla poäng är prognoser i vanlig xP, minuspoäng inräknade. Golv och tak = P10 och P90 för lagets "
+            "poäng per omgång (normalapproximation av spelarnas fördelningar, kaptenen räknad dubbelt). B straffar spridning "
+            f"({RISK_B} per poäng² varians), C räknar {UP_C * 100:.0f} % av taket över snittet för spelare som få i ligan har. "
+            "B och C använder samma chips som A och snabbsökningen.</div>")
+    return f'<h2>Tre planer <small>A · B · C</small></h2><div class="card">{head}</div>{details}{note}'
+
+
+def prices_html(D, plan):
+    """Priser för truppen och planerade köp: bekräftade ändringar (FPL) skilt från uppskattad trend."""
+    buys = [i for st in plan[:2] for _, i in st["moves"] if i not in D.squad]
+    ids = sorted(D.squad, key=lambda i: (POS[i], -D.cost[i])) + [i for i in dict.fromkeys(buys)]
+    rows = []
+    for i in ids:
+        p = D.players[i]
+        ev, start = int(f(p.get("cost_change_event"))), int(f(p.get("cost_change_start")))
+        t = price_trend(D, i)
+        trend = "kan stiga" if t > 0 else "kan sjunka" if t < 0 else "–"
+        own = i in D.squad
+        rows.append([esc(pname(D, i)) + ("" if own else " <span class=\"mut s\">(köp i planen)</span>"), money(D.cost[i]),
+                     signed(ev / 10) if ev else "0.0", signed(start / 10) if start else "0.0",
+                     money(D.sell[i]) if own else "–", trend])
+    return ('<details><summary>Priser <small>bekräftat och uppskattat</small></summary><div class="in">'
+            + table(["Spelare", "Pris", "Ändrat i omg. (FPL)", "Sedan start (FPL)", "Säljpris", "Trend (uppskattning)"], rows, num=(1, 2, 3, 4), cls="stick")
+            + '<div class="note">Bekräftat = FPL:s egna siffror (cost_change_event och cost_change_start). Trend = egen uppskattning från '
+              'nettoköp i omgången i förhållande till antal ägare; FPL:s prisalgoritm är inte offentlig, så den kan slå fel.</div></div></details>')
+
+
+def transfer_log(D):
+    """Dina gjorda byten (FPL:s transfers-API): poäng för köpt mot såld spelare från bytets omgång tills den köpte
+    såldes vidare eller till senaste spelade omgången. Free Hit-veckor räknas inte (laget återställs)."""
+    fh = {c["event"] for c in D.hist.get("chips", []) if c.get("name") == "freehit"}
+    wc = {c["event"] for c in D.hist.get("chips", []) if c.get("name") == "wildcard"}
+    tr = sorted((t for t in D.transfers if t.get("event") not in fh), key=lambda t: t.get("time", ""))
+    out = []
+    for n, t in enumerate(tr):
+        e, i, o = t["event"], t["element_in"], t["element_out"]
+        end = next((u["event"] - 1 for u in tr[n + 1:] if u["element_out"] == i), D.last_done)
+        gws = [g for g in range(e, end + 1) if g in D.live_all and D.events.get(g, {}).get("finished")]   # bara klara omgångar
+        if not gws:
+            continue
+        pi = sum(f(D.live_all[g].get(i, {}).get("total_points")) for g in gws)
+        po = sum(f(D.live_all[g].get(o, {}).get("total_points")) for g in gws)
+        out.append({"gw": e, "in": i, "out": o, "pi": pi, "po": po, "n": len(gws), "wc": e in wc,
+                    "price_in": t.get("element_in_cost"), "price_out": t.get("element_out_cost")})
+    return out
+
+
+def transfer_log_html(D):
+    log = transfer_log(D)
+    if not log:
+        return ""
+    rows = []
+    for r in reversed(log):
+        name = lambda i: esc(D.players[i]["web_name"]) if i in D.players else str(i)
+        now_in = D.cost.get(r["in"])
+        dp = f" ({(now_in - r['price_in']) / 10:+.1f})" if now_in and r["price_in"] else ""
+        rows.append([f"GW{r['gw']}" + (" WC" if r["wc"] else ""), f"{name(r['out'])} → {name(r['in'])}", str(r["n"]),
+                     f"{r['po']:.0f}", f"{r['pi']:.0f}", f"<b>{r['pi'] - r['po']:+.0f}</b>", money(r["price_in"]) + dp if r["price_in"] else "–"])
+    tot = sum(r["pi"] - r["po"] for r in log if not r["wc"])
+    return (f'<details><summary>Dina byten <small>{len(log)} st · {tot:+.0f} p</small></summary><div class="in">'
+            + table(["Omg.", "Ut → in", "Omg. räknade", "Såld p", "Köpt p", "Skillnad", "Köpt för (ändring)"], rows, num=(2, 3, 4, 5), cls="stick")
+            + '<div class="note">Poäng från bytets omgång tills den köpte såldes vidare (eller till senaste spelade omgången). '
+              'Minuspoäng ingår inte. Free Hit-veckor räknas inte. Summan i rubriken räknar inte Wildcard-byten.</div></div></details>')
+
+
 def sim_parts(D, S):
     """Delar av ligasimuleringen för Ligan-fliken: sammanfattning, troliga kaptener, skillnader och not."""
     parts = {"summary": "", "caps": "", "diffs": "", "note": ""}
@@ -4070,7 +4329,15 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             when, val, v = "Spara", f'bäst GW{c["best_gw"]}: +{c["best_val"]:.1f}', c["best_val"]
         else:
             when, val, v = "Senare", "utanför planen", 0
+        alt = []
+        if c.get("best_gw"):
+            alt.append(f'bäst GW{c["best_gw"]} +{c["best_val"]:.1f}')
+        if c.get("second_gw"):
+            alt.append(f'näst bäst GW{c["second_gw"]} +{c["second_val"]:.1f}')
+        opp = (f' · spara: ~{c["reserve"]:.1f} · netto {c["net"]:+.1f}' if c.get("net") is not None and c["reserve"]
+               else (" · går ut, inget att spara till" if c["gw"] and c["expires"] else ""))
         rows += (f'<div class="ch"><div style="flex:1;min-width:0">{chip_badge(c["chip"])}<div class="s mut" style="margin-top:5px">{win}</div>'
+                 f'<div class="s mut">{esc(" · ".join(alt))}{esc(opp)}</div>'
                  f'<div class="bar"><i style="--w:{int(100 * abs(v or 0) / mxv)}%"></i></div></div>'
                  f'<div class="r"><b>{when}</b><div class="s mut">{val}</div></div></div>')
     if not rows:
@@ -4102,7 +4369,10 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                     + '. Brukar bli dubbel: ' + (top_share("double_share") or "–")
                     + '. Andel av de senaste säsongerna (SquadPilot). Spara Free Hit och Bench Boost till sådana omgångar.</div>')
     chip_html = (f'<h3>Chips</h3><div class="card">{rows}</div><div class="note">Redan använda: {esc(used)}.</div>{hist_txt}'
-                 f'<details><summary>Chipvärde per omgång</summary><div class="in">{vt}<div class="note">xP som chipet ger just den omgången.</div></div></details>'
+                 f'<details><summary>Chipvärde per omgång</summary><div class="in">{vt}<div class="note">Extra xP mot att inte spela chipet den omgången. '
+                 f'Bench Boost = bänkens poäng utöver det som ändå kommer via automatiska byten. Triple Captain = kaptenens extra poäng '
+                 f'(vicekaptenen om kaptenen inte spelar). Spara = uppskattat värde senare i samma chipfönster (chips från olika fönster '
+                 f'räknas var för sig).</div></div></details>'
                  f'<details><summary>Blank- och dubbelomgångar</summary><div class="in">{season}</div></details>')
     soon_c = [c for c in chip_info if (c["gw"] and c["gw"] <= D.gws[min(2, nh - 1)]) or c["expires"]]
     chip_soon = ""
@@ -4300,14 +4570,14 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                f'<div><b>{money(D.value)}m</b><span>Lagvärde</span></div></div>')
     lag_html = (f'<h2>Ditt lag <small>att tänka på</small></h2>{summary}{flags}'
                 f'<details><summary>Var poängen kommer ifrån <small>GW{gw0}</small></summary><div class="in">{breakdown}</div></details>'
-                f'{alt_details}{chip_html}{my_fx}')
+                f'{alt_details}{chip_html}{prices_html(D, plan)}{transfer_log_html(D)}{my_fx}')
 
     seg = "".join(f'<input type="radio" name="pos" id="pos{k}" class="segin"{" checked" if k == 3 else ""}>' for k in (1, 2, 3, 4))
     seg += ('<div class="seg" role="radiogroup" aria-label="Position">'
             + "".join(f'<label for="pos{k}">{POS_NAME[k]}</label>' for k in (1, 2, 3, 4)) + "</div>")
     chalk = '<div class="chalk"></div>'
     tab_lag = (f'<section class="tab" id="lag" aria-label="Mitt lag">{nowh}{chalk}{cap_html}{chip_soon}{chalk}{pitch_html}'
-               f'{chalk}{plan_html}{chalk}{lag_html}</section>')
+               f'{chalk}{plan_html}{plans_html(D, bank)}{chalk}{lag_html}</section>')
     tab_liga = f'<section class="tab" id="liga" aria-label="Ligan">{league_html}</section>'
     tab_stats = (f'<section class="tab" id="stats" aria-label="Statistik">{seg}<div class="posw">{dif_html}{chalk}{stat_html}</div>'
                  f'{chalk}{fx_html}{acc_block}</section>')
@@ -4409,14 +4679,14 @@ def main():
             if not tid:
                 print("  Hittade inget lag-ID. Skriv siffrorna, t.ex. 5180832.")
         cfg["team_id"] = tid
-        h = ask("Hur många omgångar framåt ska planen gälla (4-8)", cfg.get("horizon", 6))
+        h = ask("Hur många omgångar framåt ska planen gälla (6-8)", cfg.get("horizon", 6))
         cfg["horizon"] = int(h) if h.isdigit() else 6
         s = ask("Spelstil: 0 = Säker, 1 = Balans, 2 = Chans (klättra med difs)", cfg.get("style", "1"))
         cfg["style"] = s if s in STYLES else "1"
         a = ask("Spelare du INTE vill köpa (namn, komma emellan, Enter = inga)", ",".join(cfg.get("avoid", [])) or "")
         cfg["avoid"] = [x.strip() for x in a.split(",") if x.strip()]
         save_cfg(cfg)
-    horizon = int(clamp(int(cfg.get("horizon", 6)), 4, 8))
+    horizon = int(clamp(int(cfg.get("horizon", 6)), 6, 8))   # minst 6 omgångar (uppdraget fas 5)
     style_name, tol_move, tol_cap = STYLES.get(str(cfg.get("style", "1")), STYLES["1"])
 
     t0 = time.time()
@@ -4513,6 +4783,8 @@ def main():
     else:
         plan = simulate(D, ft, bank, chips_at, avoid)
 
+    print("Plan B (riskjusterad) och C (uppsida) ...")
+    D.plans = plan_variants(D, ft, bank, chips_at, avoid, plan)
     alts = top_moves(D, D.squad, bank, D.sell, avoid)
     save_xp_history(D, plan)
     sim = None

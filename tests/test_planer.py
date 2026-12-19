@@ -200,6 +200,62 @@ class AutoSubs(unittest.TestCase):
         self.assertEqual(m.bench_cover([1, 2, 3], [10], {i: 5.0 for i in range(1, 15)}, {}), 0.0)
 
 
+class AutoSubsExact(unittest.TestCase):
+    """Exakta automatiska byten över scenarier: flera som uteblir, bänkspelare som uteblir, formation och MV."""
+
+    def setUp(self):
+        # Elva: MV 1, FÖR 2-4, MIT 5-9, ANF 10-11 (3-5-2). Bänk: MV 12, ANF 13, FÖR 14, MIT 15
+        self.pos = {1: 1, 2: 2, 3: 2, 4: 2, 5: 3, 6: 3, 7: 3, 8: 3, 9: 3, 10: 4, 11: 4, 12: 1, 13: 4, 14: 2, 15: 3}
+        m.POS = self.pos
+        self.xi = list(range(1, 12))
+        self.bench = [12, 13, 14, 15]
+        self.pts = {i: 5.0 for i in self.pos}
+
+    def test_no_risk(self):
+        self.assertAlmostEqual(m.autosub_exact(self.xi, self.bench, self.pts, {}), 55.0)
+
+    def test_defender_out_skips_forward(self):
+        # FÖR 2 spelar inte: ANF 13 skulle ge 2 FÖR, så FÖR 14 kommer in
+        pts = {**self.pts, **{13: 1.0, 14: 3.0}}
+        self.assertAlmostEqual(m.autosub_exact(self.xi, self.bench, pts, {2: 1.0}), 50.0 + 3.0)
+
+    def test_bench_player_absent_next_comes_in(self):
+        # MIT 5 ute, första bänkutespelaren ANF 13 spelar inte heller: FÖR 14 kommer in (4-4-2 är lagligt)
+        pts = {**self.pts, **{13: 0.0, 14: 3.0}}
+        self.assertAlmostEqual(m.autosub_exact(self.xi, self.bench, pts, {5: 1.0, 13: 1.0}), 50.0 + 3.0)
+
+    def test_half_chance(self):
+        # MIT 5 spelar med 50 % (xP 2,5 = 5 om han spelar). Annars ANF 13 (5 p): väntat 50 + 0,5·5 + 0,5·5
+        pts = {**self.pts, **{5: 2.5}}
+        self.assertAlmostEqual(m.autosub_exact(self.xi, self.bench, pts, {5: 0.5}), 55.0)
+
+    def test_goalkeeper_only(self):
+        pts = {**self.pts, **{12: 2.0}}
+        self.assertAlmostEqual(m.autosub_exact(self.xi, self.bench, pts, {1: 1.0}), 50.0 + 2.0)
+
+    def test_two_out_one_sub_each(self):
+        # två mittfältare ute: ANF 13 och FÖR 14 kommer in (4-3-3), MIT 15 inte (bara två saknas)
+        pts = {**self.pts, **{13: 1.0, 14: 2.0, 15: 9.0}}
+        self.assertAlmostEqual(m.autosub_exact(self.xi, self.bench, pts, {5: 1.0, 6: 1.0}), 45.0 + 1.0 + 2.0)
+
+    def test_captain_vice(self):
+        # kaptenen spelar med 75 % (xP 3 = 4 om han spelar), annars vicekaptenen (5)
+        pts = {**self.pts, **{10: 3.0}}
+        self.assertAlmostEqual(m.captain_exact(10, 11, pts, {10: 0.25}), 0.75 * 4 + 0.25 * 5)
+
+
+class SavedTransfers(unittest.TestCase):
+    """Värdet av att spara ett byte avtar med antalet sparade, och är 0 när bytet annars går förlorat."""
+
+    def test_decay(self):
+        D = types.SimpleNamespace(max_ft=5)
+        v = [m.move_cost(D, ft, 0) for ft in (1, 2, 3, 4, 5)]
+        self.assertAlmostEqual(v[0], m.ROLL_VALUE)
+        self.assertTrue(v[0] > v[1] > v[2] > v[3] > 0)
+        self.assertEqual(v[4], 0.0)
+        self.assertEqual(m.move_cost(D, 1, 1), m.HIT_COST + m.HIT_BUFFER)
+
+
 class CardBans(unittest.TestCase):
     """Gula kort: gränsen 19 gäller lagets 19:e ligamatch, inte omgång 19. Blanka omgångar räknas inte."""
 

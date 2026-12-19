@@ -165,6 +165,18 @@ Varje spelare och match får en hel poängfördelning, inte bara ett snitt:
 - **Etiketter:** Säker (2+ minst 85 %), Tak (10+ minst 6 %), Säker + tak (båda), Chansning (2+ under 75 % men 10+ minst 4 %). Gränserna är beskrivande, inte kalibrerade.
 - **Begränsning:** utom bonus antas delarna oberoende inom en match. Backtesten visar att chansen till 10+ fortfarande underskattas något (cirka 2,2 % mot 3,0 % i utfallet 2025-26). FPL:s ep_next och SquadPilot blandas in i xP men inte i fördelningen. Spridningen (varians/xP 2,35) ligger under övre gränsen 3,44 från kalibreringen. Om P10/P90 träffar rätt prövas i fas 4.
 
+## Byten, lag och chips (ny i 3.5)
+
+| Källa och fält | Används till |
+|---|---|
+| `entry/{id}/transfers` → `element_in`, `element_out`, `element_in_cost`, `element_out_cost`, `event` | Logg över dina byten: poäng för köpt mot såld spelare (från `event/{gw}/live` → `total_points`, bara klara omgångar). Free Hit-veckor räknas inte |
+| `bootstrap-static` → `elements` → `cost_change_event`, `cost_change_start` | Priser: bekräftade ändringar (FPL), visas skilt från den egna trenden |
+| `bootstrap-static` → `elements` → `transfers_in_event`, `transfers_out_event`, `selected_by_percent` | Pristrend (uppskattning, FPL:s algoritm är inte offentlig) |
+| Poängfördelningen (`var`, `p90`) | Plan B (avdrag 0,06 per poäng² varians) och plan C (35 % av taket över snittet × (1 − ägande i ligan)) |
+| Chans att inte spela (`p0`) per spelare | Exakta automatiska byten (upp till 256 scenarier) och vicekaptenens täckning |
+
+Regler som inte står i API:t och därför är antaganden i koden: värdet av sparade byten (1,3 för det första, sedan × 0,7 per extra), att spelarnas frånvaro är oberoende av varandra, och att FPL:s automatiska byten behandlar startspelarna i ordningen MV, FÖR, MIT, ANF.
+
 ## Backtest (`tools/backtest.py`, ny i 3.4)
 
 Planerarens egen modell körs omgång för omgång på 2023-24 till 2026-27 (vaastav), med bara data från före varje omgång.
