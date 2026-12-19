@@ -57,6 +57,16 @@ Kör planerarens xP-modell bakåt på tidigare säsonger och jämför med utfall
 Vikter väljs på 2023-24 och 2024-25 och används bara om felet på 2025-26 blir minst 0,5 % lägre.
 Körs automatiskt varje tisdag i GitHub (`.github/workflows/backtest.yml`) och mäter då även dina sparade prognoser mot utfallet.
 
+## Sidan (fem flikar)
+
+- **Översikt:** deadline, lagets xP, veckans byten, kapten och vice, chip den här veckan, skador och avstängningar, och en varning om någon datakälla fallerade.
+- **Laget:** planen med tröjor (förväntade minuter och xP under namnet), bänken i inbytesordning, varningar, poängens delar och planen för 6–8 omgångar. Tryck på en spelare för detaljer.
+- **Transfers:** sälj och köp själv; bank, klubbgräns, minuspoäng och xP per omgång räknas direkt i sidan (samma regler för elva, automatiska byten och kapten som i Python, se testet `JsMatchesPython`). Jämför med modellens förslag och planerna A, B och C.
+- **Spelare:** sök, filtrera på position, lag, pris och ägande, sortera på xP, xGI/90, xP/£, minuter, form, matcher och ägande, och jämför 2–4 spelare med diagram.
+- **Analys:** ligan (ÅsaFPL), chips, difs, lag- och matchstatistik, modellens träffsäkerhet, backtest och datakällornas status med tid.
+
+All data för Transfers och Spelare ligger som JSON i sidan, så den fungerar offline. Utan JavaScript visas alla flikar under varandra och Spelare som tabeller. Sidans storlek står längst ner.
+
 **SquadPilot** (`"squadpilot": true`) fungerar bara lokalt i a-Shell. I GitHub stängs det av automatiskt, eftersom deras repo saknar licens och siffrorna inte får publiceras.
 Resultat: `BACKTEST.md`. Historiskt saknas skadenyheter, FPL:s ep_next före deadline och flera av planerarens källor; se BACKTEST.md.
 
@@ -66,5 +76,5 @@ Körs utan nätverk och utan FPL_MOCK. Testerna prövar rena funktioner och regl
 
     python3 -m unittest discover -s tests -v
 
-Det som testas: säljpris, fria byten (inkl. chipveckor och minuspoäng), minuspoängens kostnad, chipfönster, budget och klubbgräns, laglig elva, automatiska byten, poängregler per position, gula kort (räknas på lagets ligamatcher), att poängfördelningens snitt stämmer med xP för alla positioner, och statistikfönstren 3/4/5/6/säsong/hemma/borta.
+Det som testas: säljpris, fria byten (inkl. chipveckor och minuspoäng), minuspoängens kostnad, chipfönster, budget och klubbgräns, laglig elva, automatiska byten, poängregler per position, gula kort (räknas på lagets ligamatcher), att poängfördelningens snitt stämmer med xP för alla positioner, statistikfönstren 3/4/5/6/säsong/hemma/borta, datakällornas status och att sidans JavaScript räknar laget som Python (kräver node, annars hoppas testet över).
 

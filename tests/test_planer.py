@@ -394,3 +394,59 @@ class StatsWindows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SourceStatus(unittest.TestCase):
+    """Datakällornas status på sidan: värsta utfallet syns, men 'ok' räcker om allt gick bra."""
+
+    def setUp(self):
+        m.SOURCES.clear()
+
+    def test_ok_and_old_copy(self):
+        m.src_log("X", "ok", 100)
+        self.assertEqual(m.src_status("X"), "ok")
+        m.src_log("X", "gammal", 50)
+        self.assertEqual(m.src_status("X"), "gammal")
+        self.assertEqual(m.SOURCES["X"]["ts"], 100)        # senaste tiden behålls
+
+    def test_failure_only_and_off(self):
+        m.src_log("Y", "fel", note="timeout")
+        self.assertEqual(m.src_status("Y"), "fel")
+        m.src_log("Z", "av")
+        self.assertEqual(m.src_status("Z"), "av")
+        self.assertIsNone(m.src_status("saknas"))
+
+    def test_one_failed_file_among_many_is_ok(self):
+        m.src_log("C", "ok", 1)
+        m.src_log("C", "fel")
+        self.assertEqual(m.src_status("C"), "ok")
+
+    def test_json_script_escapes_closing_tag(self):
+        s = m.json_script({"a": "</script><b>"}, "d")
+        self.assertNotIn("</script><b>", s[:-len("</script>")])
+
+
+@unittest.skipUnless(__import__("shutil").which("node"), "node saknas")
+class JsMatchesPython(unittest.TestCase):
+    """Sidans JavaScript (Transfers-verktyget) räknar laget med samma regler som Python: bästa elvan,
+    automatiska byten och kapten med vicekapten. Körs bara om node finns."""
+
+    def test_team_points_same_as_python(self):
+        import json, random, subprocess
+        src = open(os.path.join(HERE, "..", "fpl_planer.py"), encoding="utf-8").read()
+        js = src[src.index("/* ------------------------------------------------------------------ lag:"):
+                 src.index("/* ------------------------------------------------------------------ små diagram")]
+        rnd = random.Random(3)
+        pos = [1, 1] + [2] * 5 + [3] * 5 + [4] * 3
+        ids = list(range(1, 16))
+        m.POS = dict(zip(ids, pos))
+        pts = {i: round(rnd.uniform(1, 8), 2) for i in ids}
+        p0 = {i: rnd.choice([0.0, 0.0, 0.1, 0.3, 0.6, 1.0]) for i in ids}
+        p0[1] = 0.0
+        xi, bench, cap, vice = m.best_xi(ids, pts)
+        want = m.autosub_exact(xi, bench, pts, p0) + m.captain_exact(cap, vice, pts, p0)
+        pl = {i: {"p": m.POS[i], "x": [pts[i]], "z": [p0[i]]} for i in ids}
+        prog = ("var NG=1,PL=" + json.dumps(pl) + ";" + js
+                + "console.log(teamRow(" + json.dumps(ids) + ")[0]);")
+        got = float(subprocess.run(["node", "-e", prog], capture_output=True, text=True, check=True).stdout)
+        self.assertAlmostEqual(got, want, places=6)
