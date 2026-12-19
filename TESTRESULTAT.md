@@ -1,3 +1,18 @@
+# Testresultat 4.1.1
+
+Körda 2026-12-19 med Python 3.13 (GitHub Actions använder 3.12). Python 3.9 krävs inte längre.
+
+| Test | Resultat |
+|---|---|
+| Enhetstester, `python3 -m unittest discover -s tests` | 109 av 109 OK, 0 överhoppade (även med `CI=true`). Nya: 15 i `tests/test_nyforvarv.py`, 5 i `tests/test_sidan.py` |
+| Arbetsflödet `tester.yml` på grenen `fix/4.1.1` | OK i GitHub Actions |
+| `pyflakes` på planeraren, verktygen och testerna | Inga fel |
+| Hel körning mot sparade svar, `FPL_MOCK=data/raw python3 fpl_planer.py snabb` | OK, 7 s |
+| Hel körning med nät, `python3 fpl_planer.py snabb` | OK, 9 s. 61 nyförvärv, 20 med förra säsongen i PL. vaastav "Hämtad". StrikerAPI 142 spelare, FPL Cat 683 spelare GW17–22 |
+| Hel backtest, `python3 tools/backtest.py` | 707 s. Nyförvärv: valideringsfelet 2025-26 −0,13 %, nyförvärv −1,4 %. Inga vikter ändrades (BACKTEST.md del 6) |
+| `fpl_planer.txt` mot `fpl_planer.py` | Identiska |
+| Sidan i Playwright, 390 och 320 px, alla fem flikar | Inget sidledsspill, inga JavaScript-fel, inga knappar under 44 px. Spelardetaljen för ett nyförvärv visar "Nyförvärv / lite underlag" och märkningen "Ny" |
+
 # Testresultat 4.1
 
 Körda 2026-12-19 med Python 3.13 och 3.9.25.

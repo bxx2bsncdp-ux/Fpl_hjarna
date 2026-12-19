@@ -137,6 +137,7 @@ class Season:
             except (KeyError, ValueError):
                 pass
         self.gws = sorted(self.stats)
+        self.tname = {v: k for k, v in name_id.items()}      # lag-id (säsongens) -> namn (samma mellan säsonger)
         self.news = FC.load_season(name)   # {omgång: FPL före deadline} om tools/fplcache.py har hämtat det
 
     def team_fx_count(self, gw):
@@ -154,6 +155,106 @@ class Season:
 #   "lagstyrka": FPL:s lagstyrka som utgångsläge (strength_prior), som live
 NEWS = {"nyheter", "lagstyrka", "ep"}   # som live; tom mängd = som backtesten i 4.0
 TEAM_NORM = m.TEAM_NORM   # startchanserna i varje lag villkoras på exakt 1 målvakt och 10 utespelare (m.fixed_places)
+
+
+EVAL_NEW = True   # 4.1.1: nyförvärv ingår i utvärderingen även med 0 minuter (samma fall med och utan m.NEW_PLAYERS)
+_SEASONS = {}
+
+
+def prev_name(season):
+    y = int(season[:4]) - 1
+    return f"{y}-{str(y + 1)[2:]}"
+
+
+def player_codes(season):
+    """vaastavs players_raw.csv: spelar-id (säsongens) -> FPL:s spelarkod (samma mellan säsonger)."""
+    fp = os.path.join(K.CACHE, f"players_raw_{season}.csv")
+    if not (os.path.exists(fp) and os.path.getsize(fp) > 0):
+        url = K.url_from_config().format(season=season).replace("gws/merged_gw.csv", "players_raw.csv")
+        try:
+            import urllib.request
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": K.UA}), timeout=60) as r:
+                text = r.read().decode("utf-8")
+            with open(fp, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        except Exception as e:
+            print(f"  ! kunde inte hämta players_raw.csv för {season} ({e})")
+            return {}
+    with open(fp, encoding="utf-8") as fh:
+        return {int(m.f(r["id"])): int(m.f(r["code"])) for r in csv.DictReader(fh) if r.get("code")}
+
+
+def prev_info(S):
+    """Förra säsongen för säsong S, som FPL:s history_past: totaler per spelarkod, klubb (namn) vid säsongens slut
+    och lagens anfallsstyrka (mål per match mot ligasnittet). Tomt om förra säsongen saknas."""
+    if hasattr(S, "_prev"):
+        return S._prev
+    S._prev = None
+    pn = prev_name(S.name)
+    P = _SEASONS.get(pn)
+    if P is None:
+        text = K.fetch(pn)
+        P = _SEASONS[pn] = Season(pn, text) if text else False
+    if not P:
+        return None
+    codes = player_codes(pn)
+    tot, team = {}, {}
+    for gw in P.gws:
+        for el, st in P.stats[gw].items():
+            c = codes.get(el)
+            if c is None:
+                continue
+            t = tot.setdefault(c, {k: 0.0 for k in STATS})
+            for k in STATS:
+                t[k] += st[k]
+            team[c] = P.tname.get(P.meta[el]["team"].get(gw))
+    gf, n = {}, {}
+    for fx in P.fx:
+        for t, g in ((fx["team_h"], fx["team_h_score"]), (fx["team_a"], fx["team_a_score"])):
+            nm = P.tname.get(t)
+            gf[nm] = gf.get(nm, 0.0) + g
+            n[nm] = n.get(nm, 0) + 1
+    mu = sum(gf.values()) / max(1, sum(n.values()))
+    S._prev = {"tot": tot, "team": team, "rel": {t: (gf[t] / n[t]) / mu for t in n if mu > 0}, "games": len(P.gws)}
+    S._codes = player_codes(S.name)
+    return S._prev
+
+
+def add_newcomers(D, S, g):
+    """Nyförvärv som live (m.join_gws/m.load_history): första omgången i nuvarande klubben om den är efter säsongens
+    första, förra säsongen (history_past) och gamla klubben i år."""
+    D.join, D.hist_start, D.mover_old, D.last_gw = {}, {}, {}, 38
+    g0 = S.gws[0]
+    for el in D.players:
+        tm = S.meta[el]["team"]
+        gws = sorted(x for x in tm if x <= g)
+        jg = g
+        for x in reversed(gws):
+            if tm[x] != tm[g]:
+                D.mover_old[el] = tm[x]
+                break
+            jg = x
+        if jg > g0:
+            D.join[el] = jg
+        else:
+            D.mover_old.pop(el, None)
+    pv = prev_info(S)
+    if not pv:
+        return
+    for t in D.teams:
+        D.teams[t]["code"] = S.tname.get(t)
+    D.prev_team, D.prev_rel = pv["team"], pv["rel"]
+    for el in D.join:
+        c = S._codes.get(el)
+        tot = pv["tot"].get(c)
+        if not tot or tot["minutes"] <= 0:
+            continue
+        row = {src: tot.get(src, 0.0) for src in m.HIST_KEYS.values()}
+        row.update(starts=tot["starts"], minutes=tot["minutes"], element_code=c)
+        if m.NEW_PLAYERS:
+            D.hist_start[el] = m.hist_entry(row, pv["games"])
+        elif tot["minutes"] >= 900 and D.players[el]["minutes"] < m.HIST_MIN and D.cost[el] >= 55:
+            D.hist_prior[el] = {k: 90 * row[src] / tot["minutes"] for k, src in m.HIST_KEYS.items()}   # som live i 4.1
 
 
 def build_D(S, g):
@@ -207,11 +308,13 @@ def build_D(S, g):
             D.fix[fx["team_h"]][g].append((fx["team_a"], True, dh))
             D.fix[fx["team_a"]][g].append((fx["team_h"], False, da))
     D.core, D.core_ok, D.us_ok, D.us, D.hist_prior, D.fx_id = {}, False, False, {}, {}, {}
+    add_newcomers(D, S, g)
     return D
 
 
 def predict(S, g, dist=False):
-    """Prognos för omgång g: {spelare: {...}} för spelare med minuter tidigare i säsongen och match i g."""
+    """Prognos för omgång g: {spelare: {...}} för spelare med minuter tidigare i säsongen och
+    nyförvärv (även med 0 minuter, om EVAL_NEW), med match i g."""
     D = build_D(S, g)
     with contextlib.redirect_stdout(io.StringIO()):
         m.team_ratings(D)
@@ -222,7 +325,7 @@ def predict(S, g, dist=False):
             D.feat[i]["pstart"] = v
     out = {}
     for i, p in D.players.items():
-        if p["minutes"] <= 0:
+        if p["minutes"] <= 0 and not (EVAL_NEW and i in D.join):
             continue
         fx = D.fix[D.club[i]][g]
         if not fx:
@@ -244,7 +347,9 @@ def predict(S, g, dist=False):
         if "ep" in NEWS and D.snap:
             xp = (1 - m.EP_BLEND) * xp + m.EP_BLEND * p["ep_next"]
         r = {"xp": xp, "em": det["_em"] * a, "ps": ps1 * a, "p0": 1 - a * (ps1 + (1 - ps1) * psub), "n": len(fx),
-             "pos": D.pos[i], "cost": D.cost[i], "fpl": p["ep_next"] if D.snap else None}
+             "pos": D.pos[i], "cost": D.cost[i], "fpl": p["ep_next"] if D.snap else None, "new": i in D.join,
+             "new_min": sum(D.live_all[x].get(i, {}).get("minutes", 0.0) for x in D.live_all if x >= D.join[i])
+             if i in D.join else None}
         if dist:
             q = m.dist_summary(d)
             r.update({"p10": q["p10"], "p90": q["p90"], "p10plus": q["p10plus"],
@@ -712,7 +817,7 @@ def write_md(R):
                      f"{fmt(a['rho'])} | {fmt(b['rho'])} |")
         L += ["", "Projections: [FPL Cat model](https://fplcat.com)", ""]
     L += ["## 2. Tidigare säsonger (planerarens egen modell, omgång för omgång)", "",
-          f"Prognoser från GW{FIRST_TARGET}, för spelare med minuter tidigare i säsongen och match i omgången. "
+          f"Prognoser från GW{FIRST_TARGET}, för spelare med minuter tidigare i säsongen och nyförvärv (även med 0 minuter), med match i omgången. "
           "Inga skadenyheter fanns historiskt: alla räknas som tillgängliga.", "",
           "| Säsong | Fall | MAE | RMSE | Bias | ρ | MAE form5 | ρ form5 | MAE startade | Minuter MAE |", "|---|---|---|---|---|---|---|---|---|---|"]
     for s, x in R["sasonger"].items():
@@ -825,10 +930,39 @@ def write_md(R):
             L.append("| FPL:s ep_next ensam (jämförelse) | " + " | ".join(fmt(A["fpl_ep_next"].get(s, {}).get("mse"), 3) for s in ss)
                      + f" | {fmt(A['fpl_ep_next'].get(VALID, {}).get('rho'), 3)} | – | – |")
         L.append("")
+    N = R.get("nyforvarv")
+    if N:
+        ss = list(N["sasonger"])
+        L += ["", "## 6. Nyförvärv (4.1.1)", "",
+              "Spelare som kom till klubben efter säsongens första omgång (vaastav: ny klubb eller ny i spelet). I 4.1 fick "
+              "en spelare med 0 minuter startchans 0, och matcherna innan han kom räknades som missade starter. I 4.1.1 "
+              "räknas bara klubbens matcher sedan han kom, med en förhandsbedömning: förra säsongens startandel (krympt "
+              "mot positionens och prisklassens nivå) och takt (justerad för lagstyrka), annars halva nivån för "
+              "positionen och prisklassen (från £5,0). Samma fall i båda raderna, även nyförvärv med 0 minuter. MSE, lägre är bättre.", "",
+              "| Säsong | Fall | MSE 4.1 | MSE 4.1.1 | Nyförvärv | MSE 4.1 | MSE 4.1.1 | Bias 4.1 | Bias 4.1.1 | 0 min Brier 4.1 | 0 min Brier 4.1.1 |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
+        for s in ss:
+            a, b = N["sasonger"][s]["4.1"], N["sasonger"][s]["4.1.1"]
+            L.append(f"| {s}{' (validering)' if s == VALID else ''} | {a['n']} | {fmt(a['mse'], 4)} | {fmt(b['mse'], 4)} | "
+                     f"{a['ny']['n']} | {fmt(a['ny']['mse'], 3)} | {fmt(b['ny']['mse'], 3)} | {fmt(a['ny']['bias'], 3)} | "
+                     f"{fmt(b['ny']['bias'], 3)} | {fmt(a['ny']['brier0'], 4)} | {fmt(b['ny']['brier0'], 4)} |")
+        L += ["", "Nyförvärv per underlag i nya klubben (alla säsonger ihop):", "",
+              "| Grupp | Fall | MSE 4.1 | MSE 4.1.1 | Bias 4.1 | Bias 4.1.1 |", "|---|---|---|---|---|---|"]
+        for g, v in N["grupper"].items():
+            L.append(f"| {g} | {v['4.1']['n']} | {fmt(v['4.1']['mse'], 3)} | {fmt(v['4.1.1']['mse'], 3)} | "
+                     f"{fmt(v['4.1']['bias'], 3)} | {fmt(v['4.1.1']['bias'], 3)} |")
+        v = N["sasonger"].get(VALID)
+        if v:
+            d = v["4.1.1"]["mse"] / v["4.1"]["mse"] - 1
+            L += ["", f"Valideringsfelet {VALID} ändras {d * 100:+.2f} %. Regeln för 4.1.1: nyförvärvslogiken används bara om "
+                  f"valideringsfelet inte blir sämre. **{'Används' if N['anvands'] else 'Används inte'}.** Parametrarna "
+                  "(NEW_K 3, NEW_LOW 0,5, NEW_SHRINK 10, NEW_TEAM_EXP 0,5) är antaganden; NEW_LOW_COST (£5,0) valdes på "
+                  "träningssäsongerna. Lagjusteringen (0, 0,5 eller 1) gav under 0,01 % skillnad."]
+        L.append("")
     L += ["", "## Vad som inte fanns historiskt", "",
           "- Utan fplcache-kopior: skadenyheter, status, chance_of_playing, ep_next och FPL:s lagstyrka (då räknas alla som "
           "tillgängliga). Med kopiorna (del 3 och del 2 från 4.1) finns de, som de såg ut före deadline.",
-          "- FPL-Core-Insights (straffordning), Understat, förra säsongen per spelare och cup- och Europamatcher.",
+          "- FPL-Core-Insights (straffordning), Understat och cup- och Europamatcher. Förra säsongen per spelare finns bara för nyförvärv (del 6), som live.",
           "- Poängreglerna är dagens, men defensiva bidrag räknas bara från 2025-26 (då de infördes).",
           "- 2026-27 pågår. BPS ändrades, så bonus i den säsongen jämförs mot en tabell från äldre säsonger.", ""]
     with open(OUT_MD, "w", encoding="utf-8") as fh:
@@ -872,6 +1006,40 @@ def ablation(seasons):
     return out
 
 
+def newcomer_test(seasons):
+    """4.1 mot 4.1.1 för nyförvärv: samma fall (även nyförvärv med 0 minuter), med och utan m.NEW_PLAYERS."""
+    old = m.NEW_PLAYERS
+    out = {"sasonger": {}, "grupper": {}}
+    def part(rows):
+        one = [r for r in rows if r["n"] == 1]
+        return {"n": len(rows), "mse": mse(rows) if rows else None, "bias": metrics(rows)["bias"] if rows else None,
+                "brier0": brier([(r["p0"], 1.0 if r["mins"] == 0 else 0.0) for r in one])}
+    def grp(r):
+        if r["new_min"] == 0:
+            return "0 min i nya klubben"
+        return "1–449 min i nya klubben" if r["new_min"] < m.HIST_MIN else "450+ min i nya klubben"
+    try:
+        for s, S in seasons.items():
+            if s == CURRENT:
+                continue
+            out["sasonger"][s] = {}
+            for label, flag in (("4.1", False), ("4.1.1", True)):
+                m.NEW_PLAYERS = flag
+                rows, _ = collect(S)
+                ny = [r for r in rows if r["new"]]
+                out["sasonger"][s][label] = dict(part(rows), ny=part(ny))
+                for r in ny:
+                    out["grupper"].setdefault(grp(r), {}).setdefault(label, []).append(r)
+                print(f"  {label:6s} {s}: MSE {mse(rows):.4f} | nyförvärv {len(ny)} fall, MSE {mse(ny):.3f}")
+    finally:
+        m.NEW_PLAYERS = old
+    order = ("0 min i nya klubben", "1–449 min i nya klubben", "450+ min i nya klubben")
+    out["grupper"] = {g: {k: part(v) for k, v in out["grupper"][g].items()} for g in order if g in out["grupper"]}
+    v = out["sasonger"].get(VALID)
+    out["anvands"] = bool(v and v["4.1.1"]["mse"] <= v["4.1"]["mse"])
+    return out
+
+
 def season_summaries(seasons, label):
     out = {}
     for s, S in seasons.items():
@@ -895,7 +1063,7 @@ def main():
     for s in done + [current]:
         text = K.fetch(s, current=(s == current))
         if text:
-            seasons[s] = Season(s, text)
+            seasons[s] = _SEASONS[s] = Season(s, text)
             print(f"{s}: {len(seasons[s].meta)} spelare, GW{seasons[s].gws[0]}-{seasons[s].gws[-1]}")
     R = {"created": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "version": m.VERSION,
          "train": TRAIN, "valid": VALID, "sasonger": {}}
@@ -915,6 +1083,11 @@ def main():
         R["ablation"] = ablation(seasons)
     else:
         print("  ! inga fplcache-kopior: kör python3 tools/fplcache.py för nyheter före deadline (annars som 4.0)")
+    print("Nyförvärv: 4.1 mot 4.1.1 ...")
+    R["nyforvarv"] = newcomer_test(seasons)
+    if not R["nyforvarv"]["anvands"]:
+        m.NEW_PLAYERS = False
+        print("  ! nyförvärvslogiken gör valideringsfelet sämre: används inte (NEW_PLAYERS = False)")
     print("Backtest med nuvarande inställningar ...")
     before = season_summaries(seasons, "före")
     R["fore"] = {s: {"alla": x["alla"], "tackning": x["tackning"], "andel_10plus": x["andel_10plus"],

@@ -1,3 +1,43 @@
+# Ändringar i 4.1.1
+
+Grenen `fix/4.1.1`, tre faser. Planeraren körs bara i GitHub Actions och sidan visas på GitHub Pages.
+
+## Fas 1: nyförvärv (M1 i GRANSKNING_4.1.md)
+
+| Typ | Ändring |
+|---|---|
+| Fel | **Nyförvärv fick startchans 0** så länge de hade 0 minuter, och klubbens matcher innan de kom räknades som missade starter. Nu räknas bara matcherna sedan spelaren kunde spela för klubben (FPL:s `team_join_date` efter deadline i GW1). |
+| Förbättring | **Förhandsbedömning** som väger 3 matcher: förra säsongens startandel i PL (`history_past`, krympt mot nivån för positionen och prisklassen), annars halva nivån från £5,0 och ingen bedömning under £5,0. Minuter per start från förra säsongen. |
+| Förbättring | **Takt:** förra säsongens xG, xA och övriga per 90-värden, justerade för skillnaden i anfallsstyrka mellan gamla och nya laget (förra säsongens klubb och lagens mål per match ur vaastav; byte inom PL under säsongen: årets lagstyrka). Utan förra säsongen: snittet för positionen och prisklassen. |
+| Förbättring | **Bredare osäkerhet** (förhandsdata räknas som halva underlaget) och märkningen "Ny" / "Nyförvärv / lite underlag" på sidan, med när han kom, matcher, starter och minuter sedan dess. |
+| Förbättring | **vaastav** visas som egen rad i källtabellen. Saknas förra säsongen räknas takten utan lagjustering. |
+| Förbättring | **Backtesten** tar med nyförvärv även med 0 minuter och jämför 4.1 med 4.1.1 på samma fall (BACKTEST.md del 6). Valideringsfelet 2025-26: 5,2951 → 5,2881 (−0,13 %). Nyförvärv: 2,632 → 2,594 (−1,4 %). Bättre på alla tre säsongerna och i alla underlagsgrupper. Inga vikter ändrades. |
+| Fel | Spelarkorten på planen var 43 px breda vid 320 px. Nu minst 44 px. |
+
+## Fas 2: småfel i koden
+
+| Typ | Ändring |
+|---|---|
+| Fel | `START_RECENT_W` i koden var 0,75 med kommentaren "75 %", men kalibreringen använder 0,5. Nu 0,5 i koden också (ingen ändring i körningen). Ett test kontrollerar att de stämmer. |
+| Fel | Kommentaren för StrikerAPI stod efter `fplcat`-raden i `load_cfg`. |
+| Fel | `fpl_installningar.json` öppnades utan `encoding="utf-8"`. Nu utf-8 vid läsning och skrivning. |
+| Fel | Ett fel i ligasimuleringen syntes bara i loggen. Nu går den via `safe()` och syns under Datakällor. |
+| Förbättring | Statistiktabellen byggs i `stat_rows()`. Olika antal rubriker och värden ger ett fel i stället för förskjutna kolumner. Testat för alla kombinationer av SquadPilot, Core och Understat. |
+| Förbättring | **Testerna kördes aldrig i GitHub Actions.** Nytt arbetsflöde `tester.yml` kör alla tester och jämför `fpl_planer.txt` med `fpl_planer.py` vid varje push. Testet av sidans JavaScript hoppas inte över i CI. |
+
+## Fas 3: dokumentation
+
+| Typ | Ändring |
+|---|---|
+| Ändring | Körmiljön i CLAUDE.md, README.md och HANDOVER.md: bara GitHub Actions och GitHub Pages. a-Shell-instruktionerna och kravet på Python 3.9 är borttagna. Kravet på bara standardbiblioteket står kvar. SquadPilot beskrivs som inte använd (på sidan också). |
+| Fel | Siffror som inte stämde mellan filerna: antal tester (README 48, HANDOVER 89; nu 109 överallt), P90-täckningen (README 8,9 % mot 7,0 %, HANDOVER 8,1 % mot 6,2 %; nu 7,4 % mot väntat 6,0 % på 2025-26 enligt BACKTEST.md) och KALLOR.md som sa att ingen källa kräver nyckel (StrikerAPI och FPL Cat Pro använder valfria nycklar). |
+| Ändring | STATISTIK.md beskriver nyförvärvsmodellen och dess parametrar. `VERSION = "4.1.1"`. |
+
+## Kvar
+
+- `NEW_K`, `NEW_LOW`, `NEW_SHRINK`, `NEW_TEAM_EXP` och `NEW_N90` är antaganden (backtesten visade små skillnader mellan rimliga värden). Lagjusteringen har bara kunnat prövas på 6–13 byten inom PL per säsong.
+- Modellbegränsningarna från 4.1 står kvar: dyra spelare underskattas, taket (P90) är för lågt.
+
 # Ändringar i 4.1
 
 ## Datakällor och statistik (steg 1)
