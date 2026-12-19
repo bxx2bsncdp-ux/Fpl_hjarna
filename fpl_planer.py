@@ -24,7 +24,7 @@ import json, random, os, sys, math, html, re, time, itertools, urllib.request, u
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "3.1"
+VERSION = "3.2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
 DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
@@ -57,6 +57,7 @@ DISCOUNT = 0.92        # framtida omgångar är osäkrare
 EP_BLEND = 0.15        # andel av FPL:s ep_next som blandas in nästa omgång
 ROLL_VALUE = 1.3       # värdet av att spara ett fritt byte
 HIT_BUFFER = 1.5       # extra marginal innan ett minuspoängsbyte föreslås
+HIT_COST = 4           # minuspoäng per extra byte (FPL-regel, inte i API:t)
 MIN_GAIN = 0.6         # minsta vinst (xP över perioden) för ett byte
 RESERVE = {"wildcard": 16.0, "freehit": 10.0, "bboost": 9.0, "3xc": 7.0}  # värde av att spara chip
 DIF_GLOBAL = 10.0      # "dif" = ägs av färre än så här många procent globalt
@@ -335,6 +336,61 @@ class Data:
     pass
 
 
+def sell_price(buy, now):
+    """Säljpris: inköpspris + hälften av prisökningen, avrundat nedåt. Vid prissänkning säljs till nuvarande pris."""
+    return buy + (now - buy) // 2 if now > buy else now
+
+
+def free_transfers_now(rows, chips_by_ev, max_ft):
+    """Fria byten inför nästa omgång, från historiken. Chipveckor (Wildcard/Free Hit) behåller antalet oförändrat.
+    Minuspoäng i en omgång visar exakt hur många fria byten som gick åt. Största antal = max_ft (1 + 4 sparade)."""
+    ft = None
+    for row in sorted(rows, key=lambda r: r["event"]):
+        ev = row["event"]
+        if ft is None:
+            ft = 1
+            continue
+        if chips_by_ev.get(ev) in ("wildcard", "freehit"):
+            continue
+        made = row.get("event_transfers", 0)
+        hits = row.get("event_transfers_cost", 0) // HIT_COST
+        before = made - hits if hits else ft
+        ft = min(max_ft, max(0, before - made) + 1)
+    return 1 if ft is None else ft
+
+
+def chips_remaining(windows, used, next_gw):
+    """Chip som ännu kan användas: finns i sitt fönster och har inte använts i det fönstret."""
+    out = []
+    for ch, a, b in windows:
+        if b < next_gw:
+            continue
+        if any(n == ch and a <= ev <= b for n, ev in used):
+            continue
+        out.append((ch, a, b))
+    return out
+
+
+def scoring_table(sc):
+    """Poängregler per position från bootstrap-static → game_config.scoring. Saknas ett värde används FPL:s
+    standardvärde (så som reglerna var när planeraren skrevs)."""
+    def per_pos(key, default):
+        v = sc.get(key, default)
+        if isinstance(v, dict):
+            return {p: f(v.get(POS_KEY[p]), f(default.get(p) if isinstance(default, dict) else default)) for p in POS_NAME}
+        return {p: f(v) for p in POS_NAME}
+
+    return {
+        "long": f(sc.get("long_play", 2)), "short": f(sc.get("short_play", 1)),
+        "goal": per_pos("goals_scored", {1: 10, 2: 6, 3: 5, 4: 4}),
+        "cs": per_pos("clean_sheets", {1: 4, 2: 4, 3: 1, 4: 0}),
+        "gc": per_pos("goals_conceded", {1: -1, 2: -1, 3: 0, 4: 0}),
+        "dc": per_pos("defensive_contribution", {1: 0, 2: 2, 3: 2, 4: 2}),
+        "assist": f(sc.get("assists", 3)), "save": f(sc.get("saves", 1)),
+        "yc": f(sc.get("yellow_cards", -1)), "rc": f(sc.get("red_cards", -3)),
+    }
+
+
 def load_all(cfg, horizon):
     D = Data()
     print("Hämtar spelare och lag ...")
@@ -365,23 +421,7 @@ def load_all(cfg, horizon):
     D.total_players = boot.get("total_players", 0)
 
     # poängregler direkt från FPL
-    sc = boot.get("game_config", {}).get("scoring", {})
-
-    def per_pos(key, default):
-        v = sc.get(key, default)
-        if isinstance(v, dict):
-            return {p: f(v.get(POS_KEY[p]), f(default.get(p) if isinstance(default, dict) else default)) for p in POS_NAME}
-        return {p: f(v) for p in POS_NAME}
-
-    D.S = {
-        "long": f(sc.get("long_play", 2)), "short": f(sc.get("short_play", 1)),
-        "goal": per_pos("goals_scored", {1: 10, 2: 6, 3: 5, 4: 4}),
-        "cs": per_pos("clean_sheets", {1: 4, 2: 4, 3: 1, 4: 0}),
-        "gc": per_pos("goals_conceded", {1: -1, 2: -1, 3: 0, 4: 0}),
-        "dc": per_pos("defensive_contribution", {1: 0, 2: 2, 3: 2, 4: 2}),
-        "assist": f(sc.get("assists", 3)), "save": f(sc.get("saves", 1)),
-        "yc": f(sc.get("yellow_cards", -1)), "rc": f(sc.get("red_cards", -3)),
-    }
+    D.S = scoring_table(boot.get("game_config", {}).get("scoring", {}))
     gs = boot.get("game_settings", {})
     D.team_limit = gs.get("squad_team_limit", 3)
     D.max_ft = 1 + gs.get("max_extra_free_transfers", 4)
@@ -539,7 +579,7 @@ def apply_manual_transfers(D, cfg):
     for e in D.manual_errors:
         print(f"  ! gjorda byten: {e}")
     if made:
-        print(f"  {made} byte(n) du redan gjort räknas in" + (f" (−{4 * D.pending_hits} redan taget)" if D.pending_hits else ""))
+        print(f"  {made} byte(n) du redan gjort räknas in" + (f" (−{HIT_COST * D.pending_hits} redan taget)" if D.pending_hits else ""))
 
 
 def load_manager(D, cfg, cur):
@@ -583,38 +623,20 @@ def load_manager(D, cfg, cur):
     for i in squad:
         now = D.cost[i]
         b = buy.get(i, now - D.players[i].get("cost_change_start", 0))
-        D.sell[i] = b + (now - b) // 2 if now > b else now
+        D.sell[i] = sell_price(b, now)
     D.buy = {i: buy.get(i, D.cost[i] - D.players[i].get("cost_change_start", 0)) for i in squad}
     D.squad = squad
     D.bank_api = bank
     D.value = sum(D.sell[i] for i in squad) + bank
 
-    # fria byten: räknas från historiken; minuspoäng i en omgång avslöjar exakt läge
+    # fria byten: räknas från historiken (se free_transfers_now)
     chips_by_ev = {c["event"]: c["name"] for c in D.hist.get("chips", [])}
-    ft = None
-    for row in sorted(D.hist.get("current", []), key=lambda r: r["event"]):
-        ev = row["event"]
-        if ft is None:
-            ft = 1
-            continue
-        if chips_by_ev.get(ev) in ("wildcard", "freehit"):
-            continue                                   # sparade byten behålls
-        made = row.get("event_transfers", 0)
-        hits = row.get("event_transfers_cost", 0) // 4
-        before = made - hits if hits else ft          # vid minuspoäng vet vi exakt
-        ft = min(D.max_ft, max(0, before - made) + 1)
-    ft = 1 if ft is None else ft
+    ft = free_transfers_now(D.hist.get("current", []), chips_by_ev, D.max_ft)
     D.ft_est = max(0, ft - len(D.pending))
 
     # chips kvar (per fönster)
     used = [(c["name"], c["event"]) for c in D.hist.get("chips", [])]
-    D.chips_left = []
-    for ch, a, b in D.chip_windows:
-        if b < D.next_gw:
-            continue
-        if any(n == ch and a <= ev <= b for n, ev in used):
-            continue
-        D.chips_left.append((ch, a, b))
+    D.chips_left = chips_remaining(D.chip_windows, used, D.next_gw)
     D.chips_used = sorted(D.hist.get("chips", []), key=lambda c: c["event"])
 
 # ======================================================================= lagstyrka
@@ -1413,7 +1435,7 @@ def rest_days(D, team):
 
 
 def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
-    p, ft, pos, team, S = D.players[i], D.feat[i], D.pos[i], D.club[i], D.S
+    ft, pos, team, S = D.feat[i], D.pos[i], D.club[i], D.S
     lam_for, lam_ag, att_mult, def_mult = fixture_lambdas(D, team, opp, home, diff)
     ps, p60, asm, psub = ft["pstart"], ft["p60"], ft["asm"], ft["psub"]
     if rest <= REST_DAYS and 0.5 <= ps <= 0.9:      # tätt mellan matcherna: rotationsspelare vilas oftare
@@ -1454,7 +1476,7 @@ def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
     return total
 
 
-YC_RULES = ((19, 5, 1), (32, 10, 2))   # gula kort till och med GW: antal -> avstängning i så många matcher
+YC_RULES = ((19, 5, 1), (32, 10, 2))   # gula kort t.o.m. lagets matchnummer: antal -> avstängning i så många matcher
 
 
 def price_trend(D, i):
@@ -1471,11 +1493,14 @@ def price_trend(D, i):
 
 
 def card_bans(D):
-    """Spelare ett gult kort från avstängning: xP i omgångarna efter sänks med risken att kortet kommer."""
+    """Spelare ett gult kort från avstängning: xP i omgångarna efter sänks med risken att kortet kommer.
+    Gränsen (19 resp. 32) gäller lagets matchnummer i ligan, inte omgångsnumret. Blanka omgångar räknas inte."""
     D.yc_risk, D.ban_ok = {}, {}
     for i, p in D.players.items():
         yc = int(f(p.get("yellow_cards")))
-        rule = next(((cut, n, ban) for cut, n, ban in YC_RULES if D.next_gw <= cut and yc == n - 1), None)
+        team = D.club[i]
+        played = D.team_played.get(team, 0)              # lagets avslutade ligamatcher
+        rule = next(((cut, n, ban) for cut, n, ban in YC_RULES if played < cut and yc == n - 1), None)
         if not rule:
             continue
         cut, n, ban = rule
@@ -1483,11 +1508,16 @@ def card_bans(D):
         em = ft["pstart"] * ft["asm"] + (1 - ft["pstart"]) * ft["psub"] * 22.0
         banned = {g: 0.0 for g in D.gws}
         notyet, total = 1.0, 0.0
+        before = played                                   # matcher lagets spelat före omgången
         for k, gw in enumerate(D.gws):
-            if gw > cut:
+            if before >= cut:
                 break
-            nfx = len(D.fix[D.club[i]][gw])
-            pb = notyet * (1 - math.exp(-ft["yc90"] * em / 90 * nfx))
+            nfx = len(D.fix[team][gw])
+            inside = min(nfx, cut - before)               # lagets matcher i omgången som ligger inom gränsen
+            before += nfx
+            if inside <= 0:
+                continue
+            pb = notyet * (1 - math.exp(-ft["yc90"] * em / 90 * inside))
             notyet -= pb
             total += pb
             for j in range(k + 1, min(k + 1 + ban, len(D.gws))):
@@ -1788,19 +1818,34 @@ def best_xi(ids, tab):
     return xi, bench, order[0], order[1]
 
 
+def formation_ok(ids):
+    """Laglig elva: 1 MV, 3-5 FÖR, 2-5 MIT, 1-3 ANF (samma gränser som FPL)."""
+    c = {1: 0, 2: 0, 3: 0, 4: 0}
+    for i in ids:
+        c[POS[i]] += 1
+    return c[1] == 1 and 3 <= c[2] <= 5 and 2 <= c[3] <= 5 and 1 <= c[4] <= 3
+
+
 def bench_cover(xi, bench, pts, p0):
-    """Förväntade inhoppspoäng: en startspelare som inte spelar byts mot första bänkspelaren som passar
-    (målvakt mot målvakt). Den mest osäkra startspelaren får första bänkplatsen osv."""
+    """Förväntade inhoppspoäng, som FPL:s automatiska byten: en startspelare som inte spelar byts mot första
+    bänkspelaren i bänkordningen som ger en laglig elva (målvakt mot målvakt). Den mest osäkra startspelaren
+    byts först."""
     if not p0:
         return 0.0
-    gk = [b for b in bench if POS[b] == 1]
-    out = [b for b in bench if POS[b] != 1]
+    field, left = list(xi), list(bench)
     v = 0.0
     risky = sorted((i for i in xi if p0.get(i, 0) > 0.02), key=lambda i: -p0[i])
-    for i in risky:
-        lst = gk if POS[i] == 1 else out
-        if lst:
-            v += p0[i] * pts[lst.pop(0)]
+    for o in risky:
+        gk = POS[o] == 1
+        for b in left:
+            if (POS[b] == 1) != gk:
+                continue
+            new = [x for x in field if x != o] + [b]
+            if gk or formation_ok(new):
+                field = new
+                left.remove(b)
+                v += p0[o] * pts[b]
+                break
     return v
 
 
@@ -2016,7 +2061,7 @@ def pair_moves(D, before, after):
 def move_cost(D, ft, used):
     """Vad nästa byte kostar: minuspoäng om de fria är slut, annars värdet av att spara bytet."""
     if used >= ft:
-        return 4 + HIT_BUFFER
+        return HIT_COST + HIT_BUFFER
     if ft - used + 1 > D.max_ft:      # byte som annars skulle gå förlorat
         return 0.0
     return ROLL_VALUE
@@ -2074,7 +2119,7 @@ def simulate(D, ft, bank, chips_at, avoid):
         else:
             pts += bench_cover(xi, bench, xp, D.p0[gw])
         step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(play),
-                    pts=pts - 4 * step["hits"], bench_pts=sum(xp[i] for i in bench),
+                    pts=pts - HIT_COST * step["hits"], bench_pts=sum(xp[i] for i in bench),
                     cap_pts=xp[cap], safe_cap_pts=max(xp[i] for i in xi))
         step["ft_after"] = ft
         plan.append(step)
@@ -2170,7 +2215,7 @@ def plan_from_squads(D, ft, bank, weeks):
         pts = sum(xp[i] for i in xi) + xp[cap] * (2 if chip == "3xc" else 1)
         pts += sum(xp[i] for i in bench) if chip == "bboost" else bench_cover(xi, bench, xp, D.p0[gw])
         bank = w.get("bank", bank)
-        step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(squad), pts=pts - 4 * hits,
+        step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(squad), pts=pts - HIT_COST * hits,
                     bench_pts=sum(xp[i] for i in bench), cap_pts=xp[cap], safe_cap_pts=max(xp[i] for i in xi))
         if chip in ("wildcard", "freehit"):
             ft_next = ft
@@ -3059,8 +3104,8 @@ def explain_move(D, plan, o, i, k=0):
 def explain_step(D, step, alts=None):
     """Punkter för hela veckans drag: minuspoäng eller varför vi sparar."""
     if step["hits"]:
-        return [f"−{4 * step['hits']} lönar sig: netto {'+' if step['gain'] - 4 * step['hits'] >= 0 else '−'}"
-                f"{nfmt(abs(step['gain'] - 4 * step['hits']))} efter minuspoängen"]
+        return [f"−{HIT_COST * step['hits']} lönar sig: netto {'+' if step['gain'] - HIT_COST * step['hits'] >= 0 else '−'}"
+                f"{nfmt(abs(step['gain'] - HIT_COST * step['hits']))} efter minuspoängen"]
     if not step["moves"] and not step["chip"]:
         best = max((g for g, _, _ in alts or []), default=0.0)
         return [f"Spara: bästa bytet ger bara +{nfmt(best)}. Två fria byten nästa vecka är värt mer"]
@@ -3407,7 +3452,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         for t in D.pending:
             nowh += transfer_row(D, t["element_out"], t["element_in"], {t["element_out"]: t["element_out_cost"]}, done=True)
         if getattr(D, "pending_hits", 0):
-            nowh += f'<div class="hit">−{4 * D.pending_hits} redan taget</div>'
+            nowh += f'<div class="hit">−{HIT_COST * D.pending_hits} redan taget</div>'
         nowh += (f'<div class="when">Fria byten kvar: <b>{ft}</b> · bank {money(bank)}m'
                  + (' · angivna av dig' if any(t.get("manual") for t in D.pending) else "") + '</div>')
     for e in getattr(D, "manual_errors", []):
@@ -3421,8 +3466,8 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             nowh += f'<div class="when"><span class="tag {cls}">{esc(lbl)}</span> {esc(txt)}</div>'
             nowh += why_box(explain_move(D, plan, o, i))
         if now["hits"]:
-            net = now["gain"] - 4 * now["hits"]
-            nowh += f'<div class="hit">−{4 * now["hits"]}, netto {"+" if net >= 0 else "−"}{nfmt(abs(net))} xP</div>'
+            net = now["gain"] - HIT_COST * now["hits"]
+            nowh += f'<div class="hit">−{HIT_COST * now["hits"]}, netto {"+" if net >= 0 else "−"}{nfmt(abs(net))} xP</div>'
         if not now["chip"]:
             nowh += f'<div class="s" style="margin-top:6px">Beräknad vinst över {nh} omgångar: <b>{now["gain"]:+.1f} xP</b></div>'
     for t in price_notes(D, plan):
@@ -3467,7 +3512,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         if not st["moves"] and not st["chip"]:
             items = '<li class="mut">Inget byte – spara</li>'
         if st["hits"]:
-            items += f'<li><span class="neg"><b>−{4 * st["hits"]} poäng</b></span> <span class="mut s">extra byten</span></li>'
+            items += f'<li><span class="neg"><b>−{HIT_COST * st["hits"]} poäng</b></span> <span class="mut s">extra byten</span></li>'
         items += f'<li><span class="mut">Kapten</span> <b>{esc(pname(D, st["cap"]))}</b> <span class="mut s">{st["cap_pts"]:.1f} xP</span></li>'
         items += (f'<li class="mut s">Fria byten in: {st["ft_before"]} · Bänk {st["bench_pts"]:.1f} xP · Bank {money(st["bank"])}m</li>')
         team = pitch(D, st["xi"], st["bench"], st["cap"], st["vice"], xp)
@@ -3783,7 +3828,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             issues.append(f"priset väntas stiga i natt ({net / 1000:+.0f}k netto)")
         yr = D.yc_risk.get(i)
         if yr:
-            issues.append(f"{yr['yc']} gula kort – ett till före GW{yr['cut']} ger {yr['ban']} matchs avstängning "
+            issues.append(f"{yr['yc']} gula kort – ett till före lagets match {yr['cut']} ger {yr['ban']} matchs avstängning "
                           f"(risk {pct(yr['p'])} inom planen)")
         if i in getattr(D, "euro", {}):
             issues.append(f'<span class="tag t-warn">Europa i veckan</span> {D.euro[i]} min i Europa högst 3 dagar före ligamatchen')
@@ -4068,7 +4113,7 @@ def main():
     for o, i in now["moves"]:
         print(f"  UT {pname(D, o)}  ->  IN {pname(D, i)}")
     if now["hits"]:
-        print(f"  Minuspoäng: -{4 * now['hits']}")
+        print(f"  Minuspoäng: -{HIT_COST * now['hits']}")
     if not now["moves"] and not now["chip"]:
         print("  Spara bytet")
     print(f"  Kapten: {pname(D, now['cap'])}   Vice: {pname(D, now['vice'])}")

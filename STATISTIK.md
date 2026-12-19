@@ -118,7 +118,13 @@ Saknas ett fält eller en källa används beräkningen från före ändringen, m
 
 ## Spelregler från FPL (inte statistik, men styr poängen)
 
-`bootstrap-static` → `game_config.scoring`: poängregler per position för: mål, assist, nolla, insläppta mål, räddningar, defensiva bidrag, bonus och kort.
+`bootstrap-static` → `game_config.scoring`: poängregler per position för: mål, assist, nolla, insläppta mål, räddningar, defensiva bidrag, bonus och kort. Testas mot en kopia i `tests/fixtures/`.
+
+`bootstrap-static` → `game_settings`: `squad_team_limit` (max 3 per klubb), `max_extra_free_transfers` (4, alltså max 5 fria byten), `transfers_sell_on_fee`.
+
+`bootstrap-static` → `chips`: chipfönstren (`start_event`, `stop_event`).
+
+Antaganden som inte finns i API:t: minuspoäng −4 per extra byte (`HIT_COST`), defensiva bidrag 10/12 för +2 (`DC_THRESHOLD`), gula kort med avstängning efter 5 kort t.o.m. lagets 19:e ligamatch och 10 kort t.o.m. 32:a (`YC_RULES`).
 
 ## Kalibrering (`tools/kalibrera.py`, vaastav/Fantasy-Premier-League)
 

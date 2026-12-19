@@ -46,3 +46,12 @@ Resultatet sparas i `data/processed/kalibrering.json`, som planeraren läser. Ar
 
 Lag-id (`team_id`), liga-id (`league`) och alla adresser (`urls`) står i `fpl_installningar.json`. Varje valfri källa som
 misslyckas ger en varning och ett tomt resultat, så sidan byggs ändå.
+
+## Tester
+
+Körs utan nätverk och utan FPL_MOCK. Testerna prövar rena funktioner och reglerna mot en kopia av FPL:s API-svar (`tests/fixtures/`):
+
+    python3 -m unittest discover -s tests -v
+
+Det som testas: säljpris, fria byten (inkl. chipveckor och minuspoäng), minuspoängens kostnad, chipfönster, budget och klubbgräns, laglig elva, automatiska byten, poängregler per position och gula kort (räknas på lagets ligamatcher).
+
