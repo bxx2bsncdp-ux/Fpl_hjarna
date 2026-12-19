@@ -24,7 +24,7 @@ import json, random, os, sys, math, html, re, time, itertools, urllib.request, u
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "4.0"
+VERSION = "4.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
 DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
@@ -52,7 +52,9 @@ DECAY_START = 0.85     # vikt per omgång bakåt för startchansen. Kalibrerad (
 DECAY_TEAM = 0.93      # vikt per omgång bakåt för lagstyrka. Kalibrerad (tools/kalibrera.py)
 OLDER_WEIGHT = 0.35    # vikt för säsongsdata äldre än LIVE_GWS. Kalibrerad (tools/kalibrera.py)
 PRIOR_MIN = 270        # minuter "låtsasdata" mot positionssnittet (krymper små urval). Kalibrerad (tools/kalibrera.py)
-SQUAD_SHAPE = {1: 2, 2: 5, 3: 5, 4: 3}
+SQUAD_SHAPE = {1: 2, 2: 5, 3: 5, 4: 3}                # skrivs över från bootstrap-static (element_types.squad_select)
+XI_LIM = {1: (1, 1), 2: (3, 5), 3: (2, 5), 4: (1, 3)}  # min/max i elvan, skrivs över (squad_min_play/squad_max_play)
+SELL_FEE = 0.5                                        # andel av prisökningen som FPL behåller, skrivs över (transfers_sell_on_fee)
 DISCOUNT = 0.92        # framtida omgångar är osäkrare (skador, form, byten). Antagande: backtesten mäter bara nästa omgång
 EP_BLEND = 0.15        # andel av FPL:s ep_next nästa omgång: fångar skadenyheter modellen missar. Antagande: kan bara prövas på sparade prognoser (ep_next före deadline finns inte historiskt)
 # Modellvikter som backtestas i tools/backtest.py (fas 4). Ändras bara om en separat valideringssäsong blir bättre.
@@ -406,9 +408,24 @@ class Data:
     pass
 
 
-def sell_price(buy, now):
-    """Säljpris: inköpspris + hälften av prisökningen, avrundat nedåt. Vid prissänkning säljs till nuvarande pris."""
-    return buy + (now - buy) // 2 if now > buy else now
+def sell_price(buy, now, fee=None):
+    """Säljpris: inköpspris + prisökningen minus FPL:s avgift (transfers_sell_on_fee, i dag hälften), avrundat nedåt
+    till hela tiondelar. Vid prissänkning säljs till nuvarande pris."""
+    fee = SELL_FEE if fee is None else fee
+    return buy + int(math.floor((now - buy) * (1 - fee) + 1e-9)) if now > buy else now
+
+
+def load_rules(boot):
+    """Trupp, elva och säljavgift från bootstrap-static (F5, F11). Saknas ett fält behålls dagens värde."""
+    global SQUAD_SHAPE, XI_LIM, SELL_FEE
+    et = {e.get("id"): e for e in boot.get("element_types", []) if e.get("id") in (1, 2, 3, 4)}
+    if len(et) == 4 and all(e.get("squad_select") for e in et.values()):
+        SQUAD_SHAPE = {k: int(e["squad_select"]) for k, e in et.items()}
+        if all(e.get("squad_min_play") is not None and e.get("squad_max_play") for e in et.values()):
+            XI_LIM = {k: (int(e["squad_min_play"]), int(e["squad_max_play"])) for k, e in et.items()}
+    fee = (boot.get("game_settings") or {}).get("transfers_sell_on_fee")
+    if isinstance(fee, (int, float)) and 0 <= fee <= 1:
+        SELL_FEE = float(fee)
 
 
 def free_transfers_now(rows, chips_by_ev, max_ft):
@@ -495,6 +512,7 @@ def load_all(cfg, horizon):
     gs = boot.get("game_settings", {})
     D.team_limit = gs.get("squad_team_limit", 3)
     D.max_ft = 1 + gs.get("max_extra_free_transfers", 4)
+    load_rules(boot)
 
     # chipfönster (två uppsättningar per säsong)
     D.chip_windows = []
@@ -695,6 +713,17 @@ def load_manager(D, cfg, cur):
         if t.get("event") in fh_weeks:
             continue
         buy[t["element_in"]] = t["element_in_cost"]
+    start_ev = int(f((getattr(D, "entry", None) or {}).get("started_event"))) or 1
+    missing = [i for i in squad if i not in buy]
+    if start_ev > 1 and missing:           # F6: laget startade efter GW1: priset den omgången, inte säsongens startpris
+        try:
+            got = fetch_many([f"element-summary/{i}/" for i in missing], max_age=86400)
+            for i in missing:
+                rows = [r for r in (got.get(f"element-summary/{i}/") or {}).get("history", []) if r.get("round") == start_ev]
+                if rows and rows[0].get("value"):
+                    buy[i] = int(rows[0]["value"])
+        except Exception as e:  # noqa: BLE001
+            print(f"  ! inköpspris för startlaget (GW{start_ev}) kunde inte läsas ({_err_txt(e)}) - startpriset används")
     D.sell = {}
     for i in squad:
         now = D.cost[i]
@@ -2451,7 +2480,7 @@ def card_bans(D):
             continue
         cut, n, ban = rule
         ft = D.feat[i]
-        em = ft["pstart"] * ft["asm"] + (1 - ft["pstart"]) * ft["psub"] * 22.0
+        em = ft["pstart"] * ft["asm"] + (1 - ft["pstart"]) * ft["psub"] * SUB_MINUTES
         banned = {g: 0.0 for g in D.gws}
         notyet, total = 1.0, 0.0
         before = played                                   # matcher lagets spelat före omgången
@@ -2466,8 +2495,16 @@ def card_bans(D):
             pb = notyet * (1 - math.exp(-ft["yc90"] * em / 90 * inside))
             notyet -= pb
             total += pb
-            for j in range(k + 1, min(k + 1 + ban, len(D.gws))):
-                banned[D.gws[j]] += pb
+            left = ban                                    # F7: avstängningen gäller lagets nästa matcher, inte omgångar
+            for g2 in D.gws[k + 1:]:
+                n2 = len(D.fix[team][g2])
+                if left <= 0:
+                    break
+                if n2 == 0:                               # blank omgång: ingen match att stå över
+                    continue
+                take = min(n2, left)
+                banned[g2] += pb * take / n2              # dubbelomgång med en avstängd match: halva
+                left -= take
         for g, b in banned.items():
             if b > 0:
                 D.xp[g][i] = round(D.xp[g][i] * (1 - b), 3)
@@ -2563,7 +2600,10 @@ def project(D):
         for k, gw in enumerate(D.gws):
             ps = ps_for(D, i, gw)
             plays = ps + (1 - ps) * ft["psub"]
-            if not D.fix[D.club[i]][gw]:
+            nfx = len(D.fix[D.club[i]][gw])
+            if nfx > 1:                                   # F2: dubbelomgång: spelar i minst en av matcherna
+                plays = 1 - (1 - plays) ** nfx
+            if not nfx:
                 D.p0[gw][i] = 1.0
             else:
                 D.p0[gw][i] = clamp(1 - availability(D, p, gw, k) * plays * D.ban_ok.get(i, {}).get(gw, 1.0), 0, 1)
@@ -2766,20 +2806,27 @@ def best_xi(ids, tab):
         by[POS[i]].append(i)
     for k in by:
         by[k].sort(key=lambda i: -tab[i])
-    xi = by[1][:1] + by[2][:3] + by[3][:2] + by[4][:1]
-    rest = sorted(by[2][3:] + by[3][2:] + by[4][1:], key=lambda i: -tab[i])
-    xi += rest[:4]
-    bench = by[1][1:] + rest[4:]
+    xi = [i for k in (1, 2, 3, 4) for i in by[k][:XI_LIM[k][0]]]
+    n = {k: XI_LIM[k][0] for k in by}
+    rest = sorted((i for k in (2, 3, 4) for i in by[k][XI_LIM[k][0]:]), key=lambda i: -tab[i])
+    bench_out = []
+    for i in rest:
+        if len(xi) < 11 and n[POS[i]] < XI_LIM[POS[i]][1]:
+            xi.append(i)
+            n[POS[i]] += 1
+        else:
+            bench_out.append(i)
+    bench = by[1][XI_LIM[1][0]:] + bench_out
     order = sorted(xi, key=lambda i: -tab[i])
     return xi, bench, order[0], order[1]
 
 
 def formation_ok(ids):
-    """Laglig elva: 1 MV, 3-5 FÖR, 2-5 MIT, 1-3 ANF (samma gränser som FPL)."""
+    """Laglig elva enligt FPL (element_types: i dag 1 MV, 3-5 FÖR, 2-5 MIT, 1-3 ANF)."""
     c = {1: 0, 2: 0, 3: 0, 4: 0}
     for i in ids:
         c[POS[i]] += 1
-    return c[1] == 1 and 3 <= c[2] <= 5 and 2 <= c[3] <= 5 and 1 <= c[4] <= 3
+    return all(XI_LIM[k][0] <= c[k] <= XI_LIM[k][1] for k in c)
 
 
 def bench_cover(xi, bench, pts, p0):
@@ -3026,8 +3073,8 @@ def milp_squad(D, squad, bank, sell, k0, only=None, avoid=()):
     for pos, n in SQUAD_SHAPE.items():
         m += pulp.lpSum(y[i] for i in pool if POS[i] == pos) == n
     for t in {CLUB[i] for i in pool}:
-        m += pulp.lpSum(y[i] for i in pool if CLUB[i] == t) <= 3
-    lim = {1: (1, 1), 2: (3, 5), 3: (2, 5), 4: (1, 3)}
+        m += pulp.lpSum(y[i] for i in pool if CLUB[i] == t) <= D.team_limit      # F4: från API:t
+    lim = XI_LIM
     for g in gws:
         m += pulp.lpSum(x[i, g] for i in pool) == 11
         m += pulp.lpSum(c[i, g] for i in pool) == 1
@@ -3237,7 +3284,7 @@ def expected_minutes(D, i, gw, k):
     if not nfx:
         return 0.0
     ps = ps_for(D, i, gw)
-    per = ps * ft["asm"] + (1 - ps) * ft["psub"] * 22.0
+    per = ps * ft["asm"] + (1 - ps) * ft["psub"] * SUB_MINUTES
     return per * nfx * availability(D, D.players[i], gw, k) * D.ban_ok.get(i, {}).get(gw, 1.0)
 
 
@@ -3257,6 +3304,15 @@ def solver_export(D, path, xp_tab=None):
                 m = expected_minutes(D, i, gw, k)
                 row += [round(xp_tab[gw][i], 3) if m > 0 else 0, round(m, 1)]
             w.writerow(row)
+
+
+def solver_objective(D):
+    """Samma mål som snabbsökningen (F9): rabatt DISCOUNT per omgång, värdet av sparade byten från move_cost
+    (ROLL_VALUE, ROLL_DECAY), minuspoäng HIT_COST + HIT_BUFFER, inget extra straff per byte och inget värde för pengar
+    på banken. open-fpl-solver: ft_value_list[n] = värdet av det n:te fria bytet (dev/solver.py, ft_state_value)."""
+    return {"objective": "decay", "decay_base": DISCOUNT,
+            "ft_value_list": {str(n): round(ROLL_VALUE * ROLL_DECAY ** (n - 2), 4) for n in range(2, D.max_ft + 1)},
+            "ft_use_penalty": None, "itb_value": 0.0, "hit_cost": HIT_COST + HIT_BUFFER}
 
 
 def solver_settings(D, ft, bank, chips_at, avoid, vals=None):
@@ -3281,10 +3337,9 @@ def solver_settings(D, ft, bank, chips_at, avoid, vals=None):
             "transfers": {"bank": bank, "limit": ft, "made": 0}}
     return {
         "datasource": SOLVER_NAME, "team_data": "json_string", "team_json": json.dumps(team), "team_id": D.team_id,
-        "horizon": len(D.gws), "decay_base": 0.9,
-        "ft_value_list": {"2": 2.0, "3": 1.6, "4": 1.3, "5": 1.1}, "ft_use_penalty": 0.2,
-        # ingen godtycklig gräns för minuspoäng (fas 5): bara kostnaden HIT_COST per extra byte avgör
-        "hit_cost": HIT_COST, "weekly_hit_limit": 15, "hit_limit": 15 * len(D.gws), "no_transfer_last_gws": 0, "xmin_lb": 200,
+        "horizon": len(D.gws), **solver_objective(D),
+        # ingen godtycklig gräns för minuspoäng (fas 5): bara kostnaden per extra byte avgör
+        "weekly_hit_limit": 15, "hit_limit": 15 * len(D.gws), "no_transfer_last_gws": 0, "xmin_lb": 200,
         "chip_limits": chip_limits, "allowed_chip_gws": allowed, "use_wc": [], "use_bb": [], "use_fh": [], "use_tc": [],
         "num_iterations": 3, "iteration_criteria": "this_gw_transfer_in_out", "secs": 90, "gap": 0.005,
         "banned": list(avoid), "locked": [], "keep_top_ev_percent": 10, "ev_per_price_cutoff": 20,
@@ -3296,11 +3351,15 @@ def solver_settings(D, ft, bank, chips_at, avoid, vals=None):
 def plan_from_squads(D, ft, bank, weeks):
     """Bygger samma planstruktur som simulate() från solverns trupper per omgång."""
     plan, prev, base = [], list(D.squad), list(D.squad)
+    sell = dict(D.sell)
+    base_bank, base_sell = bank, sell
     for k, (gw, w) in enumerate(weeks):
         chip = w["chip"]
         squad = w["squad"]
         xp = D.xp[gw]
         moves = pair_moves(D, prev, squad)
+        if moves and all(o in sell for o, _ in moves):     # F1: banken följer bytena (som simulate/apply_moves)
+            _, bank, sell = apply_moves(prev, bank, sell, moves, D)
         nt = len(moves)
         hits = 0 if chip in ("wildcard", "freehit") else max(0, nt - ft)
         step = {"gw": gw, "chip": chip, "ft_before": ft, "moves": moves, "hits": hits}
@@ -3316,7 +3375,8 @@ def plan_from_squads(D, ft, bank, weeks):
         all15 = sum(xp[i] for i in xi + bench)
         pts = (all15 if chip == "bboost" else base_p) + capb * (2 if chip == "3xc" else 1)
         order = sorted(xi, key=lambda i: -xp[i])
-        bank = w.get("bank", bank)
+        if "bank" in w:                                    # solvern angav banken själv
+            bank = w["bank"]
         step.update(xi=xi, bench=bench, cap=cap, vice=vice, bank=bank, squad=list(squad), pts=pts - HIT_COST * hits,
                     bench_pts=sum(xp[i] for i in bench), bb_extra=all15 - base_p, autosub_pts=base_p - sum(xp[i] for i in xi),
                     cap_pts=capb, safe_cap_pts=captain_exact(order[0], order[1], xp, D.p0[gw]))
@@ -3327,8 +3387,11 @@ def plan_from_squads(D, ft, bank, weeks):
         step["ft_after"] = ft = ft_next
         plan.append(step)
         prev = base if chip == "freehit" else squad
-        if chip != "freehit":
+        if chip == "freehit":                              # truppen och banken återställs efter Free Hit
+            bank, sell = base_bank, base_sell
+        else:
             base = squad
+            base_bank, base_sell = bank, sell
     return plan
 
 

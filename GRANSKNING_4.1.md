@@ -21,6 +21,10 @@ Granskad 2026-12-19 mot riktig data (GW17 nästa, GW16 pågår). Inget i koden �
 | Free Hit: laget återställs efteråt, och banken tas från samma omgång | `load_manager`, `plan_from_squads` |
 | Transfers-verktyget i sidan: bank, klubbgräns, minuspoäng, samma position | JavaScript-koden |
 
+## Status i 4.1
+
+Alla fel F1–F10 är rättade, och F11 hittades och rättades under arbetet. Se [ANDRINGAR.md](ANDRINGAR.md) och `tests/test_korrekthet.py`. M1–M7 står kvar som begränsningar, utom M5 (backtesten mäter fortfarande bara xP, men nu med FPL:s läge före deadline) och M6 (FDR används inte i modellen).
+
 ## Fel (räknas fel idag eller kan göra det)
 
 | # | Var | Fel | Påverkan |

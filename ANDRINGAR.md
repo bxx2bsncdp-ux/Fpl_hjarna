@@ -1,4 +1,4 @@
-# Ändringar i 4.1 (pågår)
+# Ändringar i 4.1
 
 ## Datakällor och statistik (steg 1)
 
@@ -27,6 +27,25 @@ Undersökningen av källorna står i [KALLOR.md](KALLOR.md). xP-modellen är of�
 | Förbättring | Fel hanteras som för Understat: ingen nyckel, nekad nyckel (401/403), slut på krediter (402) eller nere ger "Saknas" med orsak och senaste lyckade datum. En äldre kopia används aldrig. Körningen fortsätter alltid. |
 | Förbättring | Spelardetaljen visar xG och xA från StrikerAPI (märkt "Striker") bredvid FPL, Core och Understat. |
 | Begränsning | Påverkar **inte** xP. Den gratis historiken (två säsonger) räcker inte ännu för backtesten, som bygger på vaastav. Se nästa steg. |
+
+## Korrekthet: F1–F11 (steg 4)
+
+Felen kommer från [GRANSKNING_4.1.md](GRANSKNING_4.1.md). Varje fel har ett test i `tests/test_korrekthet.py`.
+
+| Typ | Ändring |
+|---|---|
+| Fel | **F1:** med open-fpl-solver uppdaterades aldrig banken mellan omgångarna. Nu följer banken bytena (samma räkning som snabbsökningen) och återställs efter Free Hit |
+| Fel | **F2:** chansen att inte spela räknades på en match även i dubbelomgångar. Nu räknas chansen att spela minst en av matcherna. Vilande just nu: ingen dubbelomgång före GW30 |
+| Fel | **F3:** inhoppsminuterna var hårdkodade till 22 i solverns xMins och i avstängningsrisken. Nu används `SUB_MINUTES`, som modellen |
+| Fel | **F4:** klubbgränsen i heltalsoptimeringen var hårdkodad till 3. Nu `squad_team_limit` från API:t |
+| Fel | **F5:** säljavgiften var hårdkodad till hälften. Nu `transfers_sell_on_fee` från API:t (i dag 0,5, så inget ändras) |
+| Fel | **F6:** inköpspriset för spelare från startlaget var säsongens startpris. Det stämmer bara för lag som startade i GW1. Nu läses priset i lagets första omgång (`started_event`) från spelarens historik |
+| Fel | **F7:** en avstängning lades på nästa omgång, inte på lagets nästa match. Nu hoppas blanka omgångar över, och i en dubbelomgång räknas halva |
+| Fel | **F9:** snabbsökningen och open-fpl-solver hade olika mål: rabatt 0,92 mot 0,90, värdet av sparade byten 1,3/0,91/0,64/0,45 mot 2,0/1,6/1,3/1,1, ett extra straff på 0,2 per byte och ett värde för pengar på banken bara i solvern. Nu får solvern samma mål (`solver_objective`) |
+| Fel | **F11 (ny):** formationen (1 MV, 3–5 FÖR, 2–5 MIT, 1–3 ANF) och truppens form var hårdkodade. Nu läses de från `element_types` i `bootstrap-static` (`load_rules`), som CLAUDE.md kräver. Samma värden i dag |
+| Fel | **F10:** BACKTEST.md är körd om med 4.1 |
+| Förbättring | **Viktprov med FPL:s läge före deadline:** `START_RECENT_W` 0,75 → 0,5 (valideringsfel −0,56 %, klarar regeln). Övriga vikter, FPL:s svårighet (−0,21 %), MATCH_K och BPS-tabellen behålls. Den kopplade bonusen klarar regeln igen (Brier 10+ −0,76 %) |
+| Förbättring | Versionen är 4.1 |
 
 ## FPL Forecast, fplcache och FPL Cat (steg 3)
 

@@ -84,6 +84,9 @@
   "leakage_test": "OK (12 omgångar)",
   "backtest": {
     "created": "2026-12-19",
+    "params": {
+      "START_RECENT_W": 0.5
+    },
     "bonus_cond": {
       "1": {
         "0,0": [

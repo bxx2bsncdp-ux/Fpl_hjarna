@@ -1,10 +1,11 @@
-# FPL-planeraren 4.0
+# FPL-planeraren 4.1
 
 Privat planerare för Fantasy Premier League. Allt ligger i en fil, `fpl_planer.py`, och den behöver bara Pythons standardbibliotek.
 Resultatet är en statisk HTML-sida med fem flikar som fungerar offline. Den kan visas på iPhone i Filer-appen eller i Safari via GitHub Pages.
 
 - Sidan: https://bxx2bsncdp-ux.github.io/Fpl_hjarna/
-- Ändringar från 3.1 till 4.0: [ANDRINGAR.md](ANDRINGAR.md)
+- Ändringar från 3.1 till 4.0 och från 4.0 till 4.1: [ANDRINGAR.md](ANDRINGAR.md)
+- Datakällor, villkor och FPL Forecast-analysen: [KALLOR.md](KALLOR.md)
 - Testresultat: [TESTRESULTAT.md](TESTRESULTAT.md)
 - All statistik som används, fält för fält: [STATISTIK.md](STATISTIK.md)
 - Backtest av modellen: [BACKTEST.md](BACKTEST.md)

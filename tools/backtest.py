@@ -811,7 +811,7 @@ def write_md(R):
     A = R.get("ablation")
     if A:
         ss = [s for s in A["steg"][0]["sasonger"]]
-        L += ["", "## 3. Varje del för sig (4.1)", "",
+        L += ["", "## 5. Varje del för sig (4.1)", "",
               "Samma omgångar, spelare (även de som fick 0 minuter) och regler i alla rader. FPL:s läge före varje deadline "
               "kommer från fplcache (senaste kopian före deadline, högst 3 dygn gammal): status, chance_of_playing, "
               f"skadenyheten, lagstyrka och ep_next. MSE, lägre är bättre. Validering: {VALID}.", "",

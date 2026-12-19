@@ -1,4 +1,4 @@
-# Testresultat 4.1 (pågår): datakällor och statistik
+# Testresultat 4.1
 
 Körda 2026-12-19 med Python 3.13 och 3.9.25.
 
@@ -12,6 +12,8 @@ Körda 2026-12-19 med Python 3.13 och 3.9.25.
 | Understat nere ("We will come back soon") | Fortsätter utan. Sidan visar "Saknas, aldrig hämtad. Används inte i modellen" |
 | Understat nere med en gammal kopia (test) | Kopian används inte. Datum för senaste lyckade hämtning visas |
 | Sidan i Playwright, 390 och 320 px | Inget sidledsspill, inga JavaScript-fel, inga knappar under 44 px. "Statistik per källa" öppnas i spelardetaljen, och "Lagstatistik" finns i Analys |
+
+**Steg 4, korrekthet och version 4.1:** 89 av 89 tester OK på 3.13 och 3.9.25 (10 nya i `tests/test_korrekthet.py`, ett per fel: F1 bank i solverns plan och efter Free Hit, F3, F5 och regler från API:t, F7 blank och dubbelomgång, F9 samma mål, F11 formation från API:t). Hel körning med nät och med `FPL_MOCK`: OK, 7–10 s. Hel backtest `python3 tools/backtest.py`: 641 s, BACKTEST.md skriven med 4.1. Sidan i alla fem flikar i 390 och 320 px: inget sidledsspill när animationerna är klara, inga JavaScript-fel, inga synliga knappar under 44 px (de 1 px små radioknapparna är dolda kontroller med etiketter). Förslaget GW17: Evanilson → Calvert-Lewin; kapten Calvert-Lewin (stilen Balans väljer den mindre kapten-valda när skillnaden är liten: 5,11 mot Haalands 5,39 xP).
 
 **Steg 3, FPL Forecast, fplcache och FPL Cat:** 79 av 79 tester OK på 3.13 och 3.9.25 (17 nya: `tests/test_forecast.py` och `tests/test_fplcat.py`). `fixed_places` stämmer med uppräkning av alla utfall (9 decimaler) och summerar till exakt 10. Hel körning med FPL Cat-nyckel: 683 spelare för GW17–22; andra körningen inom 15 minuter använde cachen. Sidan i 390 och 320 px: inget spill och inga JavaScript-fel. Spelardetaljen visar "Andra modell: FPL Cat" med källhänvisningen, och sidan har 3 statiska länkar till fplcat.com. Nyckeln finns inte i sidan, i `statistik.json` eller i git (`.env.local` ignoreras). Backtest `--snabb`: 100 s med fplcache-kopior för 2023-24 till 2025-26 (38 av 38 omgångar) och 16 omgångar av 2026-27. Två fel hittades av testerna och rättades: säsongsmappen i `tools/fplcache.py` och fel status för en FPL Cat-kopia från fel omgång.
 
