@@ -24,7 +24,7 @@
    "lag": "BOU",
    "matcher": 16,
    "faktiska": 8,
-   "modell_lag": 4.5,
+   "modell_lag": 4.6,
    "modell_mv": 4.4,
    "mv": "Petrović",
    "skillnad": -3.6
@@ -61,18 +61,18 @@
    "matcher": 16,
    "faktiska": 6,
    "modell_lag": 3.9,
-   "modell_mv": 3.7,
+   "modell_mv": 3.6,
    "mv": "Kelleher",
-   "skillnad": -2.3
+   "skillnad": -2.4
   },
   {
    "lag": "LIV",
-   "matcher": 15,
+   "matcher": 16,
    "faktiska": 7,
-   "modell_lag": 4.8,
-   "modell_mv": 4.7,
+   "modell_lag": 5.2,
+   "modell_mv": 5.0,
    "mv": "A.Becker",
-   "skillnad": -2.3
+   "skillnad": -2.0
   },
   {
    "lag": "SUN",
@@ -138,15 +138,6 @@
    "skillnad": -0.6
   },
   {
-   "lag": "AVL",
-   "matcher": 15,
-   "faktiska": 5,
-   "modell_lag": 4.2,
-   "modell_mv": 4.5,
-   "mv": "Suzuki",
-   "skillnad": -0.5
-  },
-  {
    "lag": "NEW",
    "matcher": 16,
    "faktiska": 4,
@@ -154,6 +145,15 @@
    "modell_mv": 4.5,
    "mv": "Horníček",
    "skillnad": 0.5
+  },
+  {
+   "lag": "AVL",
+   "matcher": 15,
+   "faktiska": 5,
+   "modell_lag": 4.2,
+   "modell_mv": 4.6,
+   "mv": "Suzuki",
+   "skillnad": -0.4
   },
   {
    "lag": "CHE",
@@ -165,21 +165,21 @@
    "skillnad": 0.2
   },
   {
-   "lag": "TOT",
-   "matcher": 15,
-   "faktiska": 6,
-   "modell_lag": 6.2,
-   "modell_mv": 6.1,
-   "mv": "Kinsky",
-   "skillnad": 0.1
-  },
-  {
    "lag": "COV",
    "matcher": 16,
    "faktiska": 3,
    "modell_lag": 3.0,
    "modell_mv": 3.0,
    "mv": "Rushworth",
+   "skillnad": -0.0
+  },
+  {
+   "lag": "TOT",
+   "matcher": 16,
+   "faktiska": 6,
+   "modell_lag": 6.1,
+   "modell_mv": 6.0,
+   "mv": "Kinsky",
    "skillnad": -0.0
   }
  ]
