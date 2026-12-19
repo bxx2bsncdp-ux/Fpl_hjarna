@@ -135,12 +135,14 @@ class Season:
                 continue
             el = int(f(r["element"]))
             g = self.P.setdefault(el, {}).setdefault(gw, {"team": team, "pos": pos, "mins": 0.0, "starts": 0.0,
-                                                          "xgi": 0.0, "pts": 0.0})
+                                                          "xgi": 0.0, "pts": 0.0, "bps": 0.0, "bonus": 0.0})
             mins = f(r["minutes"])
             g["mins"] += mins
             g["starts"] += f(r.get("starts"), 1.0 if mins >= 60 else 0.0)
             g["xgi"] += f(r.get("expected_goals")) + f(r.get("expected_assists"))
             g["pts"] += f(r["total_points"])
+            g["bps"] += f(r.get("bps"))
+            g["bonus"] += f(r.get("bonus"))
             fx = self.fixtures.setdefault(r["fixture"], {"gw": gw, "home": None, "away": None, "xg_home": 0.0, "xg_away": 0.0})
             side = "home" if r["was_home"] == "True" else "away"
             fx[side] = team
@@ -386,6 +388,65 @@ def sim_scale(S):
     return num / den if den else None
 
 
+BPS_EDGES = [0, 6, 9, 12, 15, 18, 21, 24, 27, 30, 34, 38, 45]   # klasser för BPS per 90 (tidigare matcher)
+BPS_MIN_PRIOR = 270    # minsta antal tidigare minuter för att räkna en spelares BPS-takt
+
+
+def bps_cases(S):
+    """(BPS per 90 före omgången, bonus per 90 före, bonus i omgången, minuter i omgången) - bara tidigare data."""
+    out = []
+    for el, gws in S.P.items():
+        cb = cbo = cm = 0.0
+        for gw in sorted(gws):
+            g = gws[gw]
+            if cm >= BPS_MIN_PRIOR and g["mins"] > 0:
+                out.append((90 * cb / cm, 90 * cbo / cm, g["bonus"], g["mins"]))
+            cb += g["bps"]
+            cbo += g["bonus"]
+            cm += g["mins"]
+    return out
+
+
+def bps_table(cases):
+    """Förväntad bonus per 90 för varje BPS-klass, tvingad att stiga med BPS (pool-adjacent)."""
+    k = len(BPS_EDGES)
+    sb, sm, sx = [0.0] * k, [0.0] * k, [0.0] * k
+    for x, _, b, m in cases:
+        j = max([0] + [i for i, e in enumerate(BPS_EDGES) if x >= e])
+        sb[j] += b
+        sm[j] += m / 90
+        sx[j] += x * m / 90
+    blocks = [[sb[j], sm[j], sx[j]] for j in range(k) if sm[j] > 0]
+    out = []
+    for b in blocks:
+        out.append(b)
+        while len(out) > 1 and out[-2][0] / out[-2][1] > out[-1][0] / out[-1][1]:
+            b2 = out.pop()
+            out[-1] = [out[-1][i] + b2[i] for i in range(3)]
+    return {"x": [round(b[2] / b[1], 2) for b in out], "y": [round(b[0] / b[1], 4) for b in out]}
+
+
+def bps_predict(tab, x):
+    xs, ys = tab["x"], tab["y"]
+    if x <= xs[0]:
+        return ys[0] * x / xs[0] if xs[0] > 0 else ys[0]
+    for j in range(1, len(xs)):
+        if x <= xs[j]:
+            t = (x - xs[j - 1]) / (xs[j] - xs[j - 1])
+            return ys[j - 1] + t * (ys[j] - ys[j - 1])
+    return ys[-1]
+
+
+def bps_loss(cases, tab, w):
+    """Kvadratfel per match: bonus i omgången mot w * BPS-bonus + (1 - w) * egen bonustakt, skalat med minuter."""
+    e = n = 0.0
+    for x, bo, b, m in cases:
+        pred = (w * bps_predict(tab, x) + (1 - w) * bo) * m / 90
+        e += (b - pred) ** 2
+        n += 1
+    return e / n if n else 0.0
+
+
 def best(grid, fn):
     scores = {v: fn(v) for v in grid}
     return min(scores, key=scores.get), scores
@@ -463,12 +524,21 @@ def main():
         params["SIM_SCALE"] = round(sum(sc) / len(sc), 2)
     for k, (lo, hi) in BOUNDS.items():
         params[k] = clamp(params[k], lo, hi)
+    print("BPS -> bonus ...")
+    bc = {s: bps_cases(S[s]) for s in S}
+    tab_train = bps_table([c for s in S if s != hold for c in bc[s]] or bc[hold])
+    bps_hold = {str(w): round(bps_loss(bc[hold], tab_train, w), 5) for w in (0.0, 0.4, 0.6, 0.8, 1.0)}
+    for w, v in bps_hold.items():
+        print(f"  vikt BPS {w}: fel {v}")
+    tab = bps_table([c for s in S for c in bc[s]])
+    print("  tabell (BPS/90 -> bonus/90):", ", ".join(f"{x}->{y}" for x, y in zip(tab["x"], tab["y"])))
     n_matches = sum(len(S[s].fixtures) for s in S)
     n_player = sum(len(T[s][0]) for s in S)
     out = {"version": 1, "created": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
            "source": "vaastav/Fantasy-Premier-League (MIT)", "seasons": list(S), "holdout": hold,
            "n_matches": n_matches, "n_player_matches": n_player, "params": params, "fitted_all_data": full,
-           "holdout_loss": {"current": ld, "calibrated": lc}, "used": use, "sim_scale_per_season": [round(v, 2) for v in sc],
+           "holdout_loss": {"current": ld, "calibrated": lc}, "used": use,
+           "bps_bonus": tab, "bps_holdout_loss": bps_hold, "sim_scale_per_season": [round(v, 2) for v in sc],
            "leakage_test": f"OK ({n} omgångar)"}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as fh:

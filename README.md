@@ -35,13 +35,14 @@ Resultatet sparas i `data/processed/kalibrering.json`, som planeraren läser. Ar
 |---|---|---|
 | FPL:s API (`urls.fpl_api`) | `load_all`, `load_manager`, `load_rivals` | Spelare, matcher, ditt lag, ligan. `bootstrap-static` och `fixtures` hämtas högst en gång i timmen; uppställningar och live-poäng sparas för gott när omgången är klar |
 | FPL-Core-Insights (`urls.core_*`) | `load_cups`, `load_core` | Cup- och Europamatcher, straffar, avslut, målvakter |
-| Understat (`urls.understat_*`) | `load_understat` | xGChain och xGBuildup per 90 i Statistik. Skrapas (inget officiellt API), högst en gång per omgång, sparas som CSV i `data/raw/`. Spelare kopplas via namn och lag; omatchade loggas i `data/raw/understat_omatchade.txt`. Stängs av med `"understat": false` |
+| Understat (`urls.understat_*`) | `load_understat` | npxG i mål-takten (50 %, `vikter.understat_xg`) och xGChain/xGBuildup per 90 i Statistik. Skrapas (inget officiellt API), högst en gång per omgång, sparas som CSV i `data/raw/`. Spelare kopplas via namn och lag; omatchade loggas i `data/raw/understat_omatchade.txt`. Stängs av med `"understat": false` |
 | vaastav/Fantasy-Premier-League (`urls.vaastav`, MIT) | `tools/kalibrera.py` | Bara kalibrering och backtest |
 | SquadPilot (`urls.squadpilot`) | `load_squadpilot` | Avstängd (`"squadpilot": false`): repot saknar licens |
 
 - `data/raw/` – rådata från källorna (cache, sparas inte i repot)
 - `data/processed/prognoser/` – alla källors prognoser per omgång (ep_next, ep_this, egen xP), sparade fram till deadline
-- `data/processed/kalibrering.json` – konstanter från kalibreringen
+- `data/processed/kalibrering.json` – konstanter och BPS→bonus-tabellen från kalibreringen
+- `data/processed/nollkontroll.json` – modellens nollor mot faktiska per lag (kontroll)
 
 Lag-id (`team_id`), liga-id (`league`) och alla adresser (`urls`) står i `fpl_installningar.json`. Varje valfri källa som
 misslyckas ger en varning och ett tomt resultat, så sidan byggs ändå.

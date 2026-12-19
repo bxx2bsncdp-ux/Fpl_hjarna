@@ -24,7 +24,7 @@ import json, random, os, sys, math, html, re, time, itertools, urllib.request, u
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "3.0"
+VERSION = "3.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
 DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
@@ -192,6 +192,47 @@ def apply_urls(c):
     return urls
 
 
+DEFAULT_WEIGHTS = {
+    "bps_bonus": 0.6,      # andel av bonus som räknas från BPS (resten från egen bonus per 90)
+    "xgc_spelare": 0.5,    # MV/FÖR: andel av insläppta mål från spelarens egen xGC per 90 (resten lagets försvar)
+    "xgc_krymp_min": 450,  # under så här många minuter krymps spelarens xGC mot lagets värde
+    "understat_xg": 0.5,   # andel av mål-takten från Understat (npxG), resten FPL:s expected_goals
+}
+W_BPS, W_XGC, XGC_SHRINK_MIN, W_US = 0.6, 0.5, 450, 0.5
+# BPS per 90 -> förväntad bonus per 90. Kalibrerad med tools/kalibrera.py på vaastav merged_gw.csv (2023-24 - 2026-27);
+# kalibrering.json skriver över den här tabellen när den finns.
+BPS_BONUS = {"x": [6.75, 10.71, 13.59, 16.45, 19.36, 22.23, 25.25, 28.34, 31.77, 38.51],
+             "y": [0.1665, 0.2101, 0.2348, 0.2817, 0.3585, 0.4272, 0.4835, 0.6463, 0.7466, 0.7832]}
+
+
+def apply_weights(c):
+    """Vikterna för BPS, xGC och Understat från inställningarna (värden utanför 0-1 ignoreras)."""
+    w = dict(DEFAULT_WEIGHTS)
+    for k, v in (c.get("vikter") or {}).items():
+        if k in w and isinstance(v, (int, float)) and not isinstance(v, bool):
+            if k == "xgc_krymp_min" and 0 <= v <= 3420:
+                w[k] = int(v)
+            elif k != "xgc_krymp_min" and 0 <= v <= 1:
+                w[k] = float(v)
+            else:
+                print(f"  ! vikten {k}={v} är utanför tillåtet intervall, använder {w[k]}")
+    c["vikter"] = w
+    g = globals()
+    g["W_BPS"], g["W_XGC"], g["XGC_SHRINK_MIN"], g["W_US"] = w["bps_bonus"], w["xgc_spelare"], w["xgc_krymp_min"], w["understat_xg"]
+    return w
+
+
+def bps_bonus(x):
+    """Förväntad bonus per 90 för en BPS-takt (linjär mellan tabellens punkter)."""
+    xs, ys = BPS_BONUS["x"], BPS_BONUS["y"]
+    if x <= xs[0]:
+        return ys[0] * max(0.0, x) / xs[0]
+    for j in range(1, len(xs)):
+        if x <= xs[j]:
+            return ys[j - 1] + (x - xs[j - 1]) / (xs[j] - xs[j - 1]) * (ys[j] - ys[j - 1])
+    return ys[-1]
+
+
 def migrate_dirs():
     """Flyttar sparade prognoser från den gamla mappen history/ till data/processed/prognoser/."""
     old = os.path.join(HERE, "history")
@@ -237,6 +278,7 @@ def load_cfg():
     if os.environ.get("FPL_LEAGUE_ID", "").isdigit():
         c["league"] = int(os.environ["FPL_LEAGUE_ID"])
     apply_urls(c)
+    apply_weights(c)
     return c
 
 
@@ -599,6 +641,12 @@ def load_calibration():
         v = (c.get("params") or {}).get(k)
         if isinstance(v, (int, float)) and lo <= v <= hi:
             g[k] = type(g[k])(v) if isinstance(g[k], int) else float(v)
+    t = c.get("bps_bonus") or {}
+    xs, ys = t.get("x"), t.get("y")
+    if (isinstance(xs, list) and isinstance(ys, list) and len(xs) == len(ys) >= 3
+            and all(isinstance(v, (int, float)) for v in xs + ys) and all(a < b for a, b in zip(xs, xs[1:]))
+            and xs[0] > 0 and all(0 <= v <= 3 for v in ys)):
+        g["BPS_BONUS"] = {"x": [float(v) for v in xs], "y": [float(v) for v in ys]}
     return c
 
 
@@ -1096,6 +1144,7 @@ def team_ratings(D):
     mu_g = sum(a["gf"] for a in acc.values()) / n
     mu_x = sum(a["xf"] for a in acc.values()) / nx if nx else mu_g
     D.mu = mu_g
+    D.mu_x = mu_x
     ratio = home_g / away_g if away_g else 1.2
     D.home = clamp(math.sqrt(ratio), 1.0, 1.2)
     D.att, D.dfn = {}, {}
@@ -1146,7 +1195,7 @@ def fixture_lambdas(D, team, opp, home, diff):
 HIST_MIN = 450        # under så många minuter i år: använd förra säsongen som utgångsläge
 HIST_KEYS = {"expected_goals": "expected_goals", "expected_assists": "expected_assists", "goals_scored": "goals_scored",
              "assists": "assists", "bonus": "bonus", "saves": "saves", "yellow_cards": "yellow_cards",
-             "defensive_contribution": "defensive_contribution"}
+             "defensive_contribution": "defensive_contribution", "bps": "bps"}
 
 
 def load_history(D):
@@ -1173,7 +1222,20 @@ def load_history(D):
 def player_features(D):
     """Speltid och takt per 90 min, viktat mot senaste matcherna och krympt mot positionssnittet."""
     keys = ["expected_goals", "expected_assists", "goals_scored", "assists", "bonus", "saves",
-            "yellow_cards", "red_cards", "defensive_contribution", "minutes"]
+            "yellow_cards", "red_cards", "defensive_contribution", "minutes", "bps", "expected_goals_conceded"]
+    # fälten finns de i API-svaret? annars dagens beräkning
+    live_rows = [s for st in D.live.values() for s in st.values()][:200]
+    has = {k: any(k in p for p in D.players.values()) and (not live_rows or any(k in s for s in live_rows))
+           for k in ("bps", "expected_goals_conceded")}
+    if not has["bps"]:
+        print("  ! fältet bps saknas i FPL:s data - bonus räknas som tidigare (bonus per 90)")
+    if not has["expected_goals_conceded"]:
+        print("  ! fältet expected_goals_conceded saknas - nollchans räknas bara från lagets försvar")
+    use_us = bool(getattr(D, "us_ok", False))
+    if not use_us and W_US > 0:
+        print("  ! Understat saknas - mål-takten bygger på 100 % FPL:s expected_goals")
+    D.us_missing = []
+    D.xgc_note = has
     # positionssnitt (för krympning) från säsongens totaler
     prior = {}
     for pos in POS_NAME:
@@ -1257,24 +1319,54 @@ def player_features(D):
         def rate(k):
             return (W[k] + old[k] + pr.get(k, 0.0) * prior_min / 90.0) / mins90
 
-        xg90 = 0.85 * rate("expected_goals") + 0.15 * rate("goals_scored")
-        pen90 = 0.0
+        pen90 = own = 0.0
+        core_ok = getattr(D, "core_ok", False)
         c = getattr(D, "core", {}).get(i)
         if c and c["minutes_played"] >= 90:                # straffar flyttas till den som tar dem nu
             own = PEN_XG * (c["penalties_scored"] + c["penalties_missed"]) / (c["minutes_played"] / 90)
-            xg90 = max(0.0, xg90 - 0.85 * own)
-        if p.get("penalties_order") == 1 and getattr(D, "core_ok", False):   # bara när egna straffar dragits bort
+        if p.get("penalties_order") == 1 and core_ok:      # bara när egna straffar dragits bort
             pen90 = PEN_XG * getattr(D, "team_pen", {}).get(team, 0.0)
-        xg90 += 0.85 * pen90
+        xg_fpl = max(0.0, rate("expected_goals") - own)    # FPL:s xG utan spelarens egna straffar
+        xg_mix = xg_fpl
+        u = getattr(D, "us", {}).get(i) if use_us else None
+        if u and u.get("time", 0) >= 90:
+            # Understat: npxG när straffarna läggs till separat, annars xG (som FPL:s, med straffar)
+            us90 = (u["npxG"] if core_ok else u["xG"]) / (u["time"] / 90)
+            wu = W_US * u["time"] / (u["time"] + PRIOR_MIN)        # få minuter: Understat väger mindre
+            xg_mix = (1 - wu) * xg_fpl + wu * us90
+        elif use_us and i not in D.us and f(p.get("minutes")) > 0:
+            D.us_missing.append(i)
+        xg90 = max(0.0, 0.85 * (xg_mix + pen90) + 0.15 * rate("goals_scored"))
+        bonus90 = rate("bonus")
+        if has["bps"] and W_BPS > 0:
+            bonus90 = W_BPS * bps_bonus(rate("bps")) + (1 - W_BPS) * bonus90
+        xgc_rel = 1.0
+        if pos <= 2 and has["expected_goals_conceded"] and D.has_ratings and getattr(D, "mu_x", 0) > 0:
+            on_min = W["minutes"] + old["minutes"]
+            team_v = D.mu_x * D.dfn.get(team, 1.0)          # lagets förväntade insläppta xG per 90
+            if on_min >= 90 and team_v > 0:
+                own_v = 90 * (W["expected_goals_conceded"] + old["expected_goals_conceded"]) / on_min
+                sh = min(1.0, f(p.get("minutes")) / XGC_SHRINK_MIN) if XGC_SHRINK_MIN else 1.0
+                xgc_rel = clamp((sh * own_v + (1 - sh) * team_v) / team_v, 0.6, 1.5)
         xa90 = 0.85 * rate("expected_assists") + 0.15 * rate("assists")
         D.feat[i] = {
             "pstart": pstart, "psub": psub, "asm": asm, "p60": p60,
-            "xg90": xg90, "xa90": xa90, "pen90": pen90, "bonus90": rate("bonus"), "saves90": rate("saves") if pos == 1 else 0.0,
+            "xg90": xg90, "xa90": xa90, "pen90": pen90, "bonus90": bonus90, "xgc_rel": xgc_rel, "saves90": rate("saves") if pos == 1 else 0.0,
             "yc90": rate("yellow_cards"), "rc90": rate("red_cards"),
             "dc_hit": (dch + 2.0 * dc_prior.get(pos, 0.0)) / (dcn + 2.0) if pos in DC_THRESHOLD else 0.0,
             "dc90": rate("defensive_contribution"),
             "recent_min": recent_min[-5:],
         }
+    if D.us_missing:
+        names = sorted(D.players[i]["web_name"] for i in D.us_missing)
+        print(f"  Understat: {len(names)} spelare med speltid saknar koppling, 100 % FPL-xG för dem: "
+              + ", ".join(names[:12]) + (" ..." if len(names) > 12 else ""))
+        try:
+            os.makedirs(CACHE, exist_ok=True)
+            with open(os.path.join(CACHE, "understat_utan_xg.txt"), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(names) + "\n")
+        except OSError:
+            pass
 
 
 def availability(D, p, gw, k):
@@ -1331,6 +1423,8 @@ def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0):
     goals = ft["xg90"] * em / 90 * att_mult
     assists = ft["xa90"] * em / 90 * att_mult
     on = min(asm, 90) / 90
+    if pos <= 2:              # MV/FÖR: spelarens egen xGC per 90 vägs in mot lagets försvar
+        lam_ag *= (1 - W_XGC) + W_XGC * ft.get("xgc_rel", 1.0)
     pcs = math.exp(-lam_ag * on)
     play60 = ps * p60
     cs = play60 * pcs * S["cs"][pos]
@@ -1405,6 +1499,49 @@ def card_bans(D):
         D.yc_risk[i] = {"yc": yc, "cut": cut, "ban": ban, "p": total}
 
 
+def cs_check(D):
+    """Kontroll (påverkar inte xP): modellens förväntade nollor i spelade matcher mot faktiska clean_sheets per lag.
+    Lagets värde = lagets försvar, MV = med målvaktens egen xGC invägd. Skrivs till data/processed/nollkontroll.json."""
+    if not any("clean_sheets" in p for p in D.players.values()):
+        print("  ! fältet clean_sheets saknas - ingen nollkontroll")
+        return None
+    rows = []
+    for t in D.teams:
+        fx = [x for x in D.finished_fx if t in (x["team_h"], x["team_a"])]
+        if not fx:
+            continue
+        gks = [i for i in D.players if D.club[i] == t and D.pos[i] == 1]
+        gk = max(gks, key=lambda i: f(D.players[i].get("minutes")), default=None)
+        rel = D.feat[gk].get("xgc_rel", 1.0) if gk in D.feat else 1.0
+        exp_t = exp_g = 0.0
+        for x in fx:
+            home = x["team_h"] == t
+            opp = x["team_a"] if home else x["team_h"]
+            diff = x.get("team_h_difficulty" if home else "team_a_difficulty", 3)
+            lam = fixture_lambdas(D, t, opp, home, diff)[1]
+            exp_t += math.exp(-lam)
+            exp_g += math.exp(-lam * ((1 - W_XGC) + W_XGC * rel))
+        actual = max((int(f(D.players[i].get("clean_sheets"))) for i in D.players if D.club[i] == t), default=0)
+        rows.append({"lag": D.teams[t]["short_name"], "matcher": len(fx), "faktiska": actual,
+                     "modell_lag": round(exp_t, 1), "modell_mv": round(exp_g, 1),
+                     "mv": D.players[gk]["web_name"] if gk else None, "skillnad": round(exp_g - actual, 1)})
+    rows.sort(key=lambda r: -abs(r["skillnad"]))
+    D.cs_check = rows
+    tot_a = sum(r["faktiska"] for r in rows)
+    tot_t = sum(r["modell_lag"] for r in rows)
+    tot_g = sum(r["modell_mv"] for r in rows)
+    print(f"  Nollkontroll (spelade matcher): faktiska {tot_a}, modell lag {tot_t:.1f}, modell med MV-xGC {tot_g:.1f}. "
+          "Störst skillnad: " + ", ".join(f'{r["lag"]} {r["modell_mv"]:.1f} mot {r["faktiska"]}' for r in rows[:4]))
+    try:
+        os.makedirs(DATA_PROC, exist_ok=True)
+        with open(os.path.join(DATA_PROC, "nollkontroll.json"), "w", encoding="utf-8") as fh:
+            json.dump({"gw": D.last_done, "obs": "Matcherna är redan spelade och ingår i lagens styrka: en kontroll, inte en prövning.",
+                       "lag": rows}, fh, indent=1, ensure_ascii=False)
+    except OSError:
+        pass
+    return rows
+
+
 def project(D):
     team_ratings(D)
     player_features(D)
@@ -1435,6 +1572,7 @@ def project(D):
                 D.detail[i]["_avail"] = a
             D.xp[gw][i] = round(tot, 3)
     card_bans(D)
+    safe(cs_check, D)
     # sannolikhet att spelaren inte spelar alls (för inhopp från bänken)
     D.p0 = {gw: {} for gw in D.gws}
     for i, p in D.players.items():

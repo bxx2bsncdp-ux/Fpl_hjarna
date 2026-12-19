@@ -9,9 +9,12 @@
 
 | Fält | Används till |
 |---|---|
-| `expected_goals`, `expected_assists` | xP: mål- och assisttakt per 90 minuter (85 % xG/xA, 15 % faktiska mål/assist) |
+| `expected_goals`, `expected_assists` | xP: mål- och assisttakt per 90 minuter (85 % xG/xA, 15 % faktiska mål/assist). xG blandas med Understat, se nedan |
 | `goals_scored`, `assists` | xP: 15 % av mål- och assisttakten |
-| `bonus` | xP: bonuspoäng per 90 |
+| `bps` | xP: BPS per 90 översätts till förväntad bonus per 90 (tabell kalibrerad på vaastav). Väger 60 % av bonusen (`vikter.bps_bonus`) |
+| `bonus` | xP: bonuspoäng per 90, väger 40 % av bonusen |
+| `expected_goals_conceded` | xP: målvakter och försvarare. Spelarens xGC per 90 väger 50 % mot lagets försvar vid nollchans och insläppta mål (`vikter.xgc_spelare`). Under 450 minuter krymps den mot lagets värde (`vikter.xgc_krymp_min`) |
+| `clean_sheets` | Kontroll, inte xP: modellens förväntade nollor i spelade matcher jämförs med faktiska nollor per lag (`data/processed/nollkontroll.json`) |
 | `saves` | xP: räddningar per 90 (målvakter) |
 | `yellow_cards`, `red_cards` | xP: kortavdrag per 90, och risk för avstängning när en spelare är ett gult från avstängning |
 | `defensive_contribution` | xP: andel matcher över gränsen för +2 (försvarare 10, mittfältare och anfallare 12) |
@@ -53,7 +56,7 @@
 
 | Fält | Används till |
 |---|---|
-| `expected_goals`, `expected_assists`, `goals_scored`, `assists`, `bonus`, `saves`, `yellow_cards`, `red_cards`, `defensive_contribution`, `minutes` | xP: samma takter som ovan, viktade mot de senaste omgångarna |
+| `expected_goals`, `expected_assists`, `goals_scored`, `assists`, `bonus`, `bps`, `expected_goals_conceded`, `saves`, `yellow_cards`, `red_cards`, `defensive_contribution`, `minutes` | xP: samma takter som ovan, viktade mot de senaste omgångarna |
 | `starts` | xP: startchans (senaste omgångarna väger mest) |
 | `minutes` | xP: minuter per start, andel starter med 60+ min, chans att hoppa in |
 | `expected_goals` (summerat per lag) | xP: lagens anfall och försvar |
@@ -63,7 +66,7 @@
 
 | Fält | Används till |
 |---|---|
-| `expected_goals`, `expected_assists`, `goals_scored`, `assists`, `bonus`, `saves`, `yellow_cards`, `defensive_contribution`, `minutes` | xP: utgångsläge för spelare med under 450 minuter i år |
+| `expected_goals`, `expected_assists`, `goals_scored`, `assists`, `bonus`, `bps`, `saves`, `yellow_cards`, `defensive_contribution`, `minutes` | xP: utgångsläge för spelare med under 450 minuter i år |
 
 ### Ditt lag
 
@@ -97,8 +100,21 @@
 
 | Fält | Används till |
 |---|---|
-| `xGChain`, `xGBuildup`, `time` | Visas: xGChain/90 och xGBuild/90 i Statistik |
-| `player_name`, `team_title` | Koppling till FPL-spelare |
+| `npxG`, `time` | xP: mål-takten = 50 % FPL:s xG (utan spelarens egna straffar) + 50 % Understats npxG (`vikter.understat_xg`). Straff-xG läggs till separat som tidigare. Understat väger mindre för spelare med få minuter (vikt × minuter / (minuter + 270)) |
+| `xG` | xP: används i stället för `npxG` om straffdatan från FPL-Core-Insights saknas, så att straffar varken räknas dubbelt eller försvinner |
+| `xGChain`, `xGBuildup` | Visas: xGChain/90 och xGBuild/90 i Statistik |
+| `player_name`, `team_title` | Koppling till FPL-spelare. Spelare med speltid som saknar koppling får 100 % FPL-xG och listas i `data/raw/understat_utan_xg.txt` |
+
+## Vikter i `fpl_installningar.json` → `vikter`
+
+| Nyckel | Standard | Betyder |
+|---|---|---|
+| `bps_bonus` | 0.6 | Andel av bonusen från BPS |
+| `xgc_spelare` | 0.5 | Andel av insläppta mål från spelarens egen xGC (MV och FÖR) |
+| `xgc_krymp_min` | 450 | Minuter under vilka spelarens xGC krymps mot lagets |
+| `understat_xg` | 0.5 | Andel av mål-takten från Understat |
+
+Saknas ett fält eller en källa används beräkningen från före ändringen, med en varning i körningen.
 
 ## Spelregler från FPL (inte statistik, men styr poängen)
 
@@ -112,6 +128,7 @@
 | `starts`, `minutes` | Vikt för startchansen |
 | `expected_goals` (per lag och match), `was_home`, `fixture`, `opponent_team` | Vikt för lagstyrkan |
 | `total_points` | Spridningen i ligasimuleringen |
+| `bps`, `bonus`, `minutes` | Tabellen BPS per 90 → bonus per 90 (BPS-takt före omgången mot bonus i omgången) |
 | `element`, `position`, `team`, `GW` | Koppling och ordning |
 
 `xP` i den datan används inte: den sparas efter omgången och skulle läcka facit.
@@ -119,5 +136,5 @@
 ## Hämtas men används inte i dag
 
 - FPL-Core-Insights `playermatchstats.csv`: `big_chances_missed`, `total_shots`, `saves`, `xgot_faced`, `defensive_contributions`
-- Understat: `xG`, `npxG`, `xA`, `shots`, `key_passes`, `games`
+- Understat: `xA`, `shots`, `key_passes`, `games`
 - SquadPilot: allt (avstängt, repot saknar licens)
