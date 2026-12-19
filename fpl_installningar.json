@@ -22,5 +22,7 @@
     "understat_league": "https://understat.com/league/EPL/{season}",
     "vaastav": "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}/gws/merged_gw.csv"
   },
-  "understat": true
+  "understat": true,
+  "gjorda_byten": "",
+  "gjorda_byten_tid": null
 }
