@@ -66,14 +66,14 @@ Poäng är heltal, så andelen under P10 och över P90 blir under 10 % även nä
 | 2025-26 | 33 | 6.06 | 4.06 | 5.45 | 13.67 |
 | 2026-27 | 5 | 7.40 | 6.40 | 6.20 | 13.40 |
 
-### Före och efter godkända ändringar
+### Före (inställningarna när körningen startade) och efter godkända ändringar
 
 | Säsong | MAE före | MAE efter | ρ före | ρ efter | Brier 10+ före | Brier 10+ efter | 10+ prognos före | 10+ prognos efter | 10+ utfall |
 |---|---|---|---|---|---|---|---|---|---|
-| 2023-24 | 1.436 | 1.436 | 0.613 | 0.613 | 0.02584 | 0.02561 | 1.48 % | 1.95 % | 2.80 % |
-| 2024-25 | 1.388 | 1.388 | 0.624 | 0.624 | 0.02218 | 0.02199 | 1.33 % | 1.81 % | 2.39 % |
-| 2025-26 | 1.552 | 1.552 | 0.605 | 0.605 | 0.02786 | 0.02767 | 1.59 % | 2.19 % | 2.97 % |
-| 2026-27 | 1.655 | 1.655 | 0.546 | 0.546 | 0.02527 | 0.02518 | 1.76 % | 2.41 % | 2.67 % |
+| 2023-24 | 1.436 | 1.436 | 0.613 | 0.613 | 0.02561 | 0.02561 | 1.95 % | 1.95 % | 2.80 % |
+| 2024-25 | 1.388 | 1.388 | 0.624 | 0.624 | 0.02199 | 0.02199 | 1.81 % | 1.81 % | 2.39 % |
+| 2025-26 | 1.552 | 1.552 | 0.605 | 0.605 | 0.02767 | 0.02767 | 2.19 % | 2.19 % | 2.97 % |
+| 2026-27 | 1.655 | 1.655 | 0.546 | 0.546 | 0.02518 | 0.02518 | 2.41 % | 2.41 % | 2.67 % |
 
 ## 3. Viktprov
 
@@ -87,6 +87,17 @@ Vald på 2023-24 och 2024-25, prövad på 2025-26. Byte bara om felet (MSE) på 
 | XA_SHARE | 0.85 | 0.7 | 6.1338 | 6.1322 | +0.03 % | behåll |
 | TEAM_XG_W | 0.65 | 0.65 | 6.1338 | 6.1338 | +0.00 % | behåll |
 | PRIOR_SCALE | 0.75 | 1.0 | 6.1338 | 6.1256 | +0.13 % | behåll |
+
+### FPL:s svårighet mot egen lagstyrka
+
+SquadPilot skriver i sitt repo att FPL:s egen svårighet (1–5) slog deras egna lagstyrkor när hela säsonger spelades om. Prövat här på xP-felet. vaastavs svårighet är värdet i slutet av säsongen, vilket ger FPL:s svårighet en liten fördel.
+
+| | MSE träning | MSE 2025-26 | ρ 2025-26 | Kapten 2025-26 |
+|---|---|---|---|---|
+| Egen lagstyrka | 5.6725 | 6.1338 | 0.6051 | 6.06 |
+| FPL:s svårighet (lutning 0.2) | 5.6934 | 6.1299 | 0.6074 | 7.12 |
+
+Beslut: egen lagstyrka behålls (+0.06 % på 2025-26; kravet är minst 0.5 % och bättre även på träningen).
 
 ### Bonus kopplad till mål, assist och nolla
 

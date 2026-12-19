@@ -55,6 +55,9 @@ Kör planerarens xP-modell bakåt på tidigare säsonger och jämför med utfall
     python3 tools/backtest.py --snabb    # bara mätning med nuvarande vikter
 
 Vikter väljs på 2023-24 och 2024-25 och används bara om felet på 2025-26 blir minst 0,5 % lägre.
+Körs automatiskt varje tisdag i GitHub (`.github/workflows/backtest.yml`) och mäter då även dina sparade prognoser mot utfallet.
+
+**SquadPilot** (`"squadpilot": true`) fungerar bara lokalt i a-Shell. I GitHub stängs det av automatiskt, eftersom deras repo saknar licens och siffrorna inte får publiceras.
 Resultat: `BACKTEST.md`. Historiskt saknas skadenyheter, FPL:s ep_next före deadline och flera av planerarens källor; se BACKTEST.md.
 
 ## Tester

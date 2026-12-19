@@ -70,6 +70,27 @@ def scoring_for(season):
 # ======================================================================= data
 
 
+def fetch_fixtures(season):
+    """vaastavs fixtures.csv (FPL:s svårighet per match). Sparas i samma cache som merged_gw."""
+    fp = os.path.join(K.CACHE, f"fixtures_{season}.csv")
+    if os.path.exists(fp) and os.path.getsize(fp) > 0:
+        with open(fp, encoding="utf-8") as fh:
+            return fh.read()
+    url = K.url_from_config().format(season=season).replace("gws/merged_gw.csv", "fixtures.csv")
+    try:
+        import urllib.request
+        req = urllib.request.Request(url, headers={"User-Agent": K.UA})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            text = r.read().decode("utf-8")
+        os.makedirs(K.CACHE, exist_ok=True)
+        with open(fp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return text
+    except Exception as e:
+        print(f"  ! kunde inte hämta fixtures.csv för {season} ({e})")
+        return None
+
+
 class Season:
     """En säsong ur vaastav: statistik per omgång och spelare (dubbelomgångar summeras), matcher och lag."""
 
@@ -101,12 +122,19 @@ class Season:
             mt["value"][gw] = int(m.f(r.get("value")))
             mt["sel"][gw] = int(m.f(r.get("selected")))
             home = r["was_home"] == "True"
-            fx = self.fx.setdefault(r["fixture"], {"event": gw, "team_h": None, "team_a": None,
+            fx = self.fx.setdefault(r["fixture"], {"id": int(m.f(r["fixture"])), "event": gw, "team_h": None, "team_a": None,
                                                    "team_h_score": m.f(r.get("team_h_score")),
                                                    "team_a_score": m.f(r.get("team_a_score"))})
             fx["team_h" if home else "team_a"] = team
         self.fx = [v for v in self.fx.values() if v["team_h"] is not None and v["team_a"] is not None]
         self.teams = sorted({t for fx in self.fx for t in (fx["team_h"], fx["team_a"])})
+        self.fdr = {}          # match-id -> (svårighet för hemmalaget, för bortalaget), från vaastavs fixtures.csv
+        ft = fetch_fixtures(name)
+        for r in csv.DictReader(io.StringIO(ft or "")):
+            try:
+                self.fdr[int(r["id"])] = (int(r["team_h_difficulty"]), int(r["team_a_difficulty"]))
+            except (KeyError, ValueError):
+                pass
         self.gws = sorted(self.stats)
 
     def team_fx_count(self, gw):
@@ -153,8 +181,9 @@ def build_D(S, g):
     D.fix = {t: {g: []} for t in D.teams}
     for fx in S.fx:
         if fx["event"] == g:
-            D.fix[fx["team_h"]][g].append((fx["team_a"], True, 3))
-            D.fix[fx["team_a"]][g].append((fx["team_h"], False, 3))
+            dh, da = S.fdr.get(fx["id"], (3, 3))
+            D.fix[fx["team_h"]][g].append((fx["team_a"], True, dh))
+            D.fix[fx["team_a"]][g].append((fx["team_h"], False, da))
     D.core, D.core_ok, D.us_ok, D.us, D.hist_prior, D.fx_id = {}, False, False, {}, {}, {}
     return D
 
@@ -384,6 +413,38 @@ def tail_search(seasons, grid=(0.0, 8.0, 4.0, 3.0, 2.0, 1.5)):
     return res
 
 
+def fdr_search(seasons, slopes=(0.06, 0.12, 0.2, 0.25, 0.3)):
+    """SquadPilots iakttagelse (README): FPL:s egen svårighet slog deras lagstyrka när hela säsonger spelades om.
+    Prövas här: egen lagstyrka mot FPL:s svårighet (med lutning vald på träningssäsongerna). xP-felet (MSE) och
+    kaptensvalet jämförs. OBS: vaastavs svårighet är värdet i slutet av säsongen (FPL ändrar den ibland under säsongen)."""
+    train = [seasons[s] for s in TRAIN if s in seasons]
+    valid = seasons.get(VALID)
+    if not train or not valid or not valid.fdr:
+        return None
+    cur_src, cur_slope = m.TEAM_SOURCE, m.FDR_SLOPE
+
+    def run(S_list, src, slope):
+        m.TEAM_SOURCE, m.FDR_SLOPE = src, slope
+        out = [collect(S) for S in S_list]
+        m.TEAM_SOURCE, m.FDR_SLOPE = cur_src, cur_slope
+        rows = [r for o in out for r in o[0]]
+        caps = summarize(rows, {g: rs for o in out for g, rs in o[1].items()})["kapten"]["egen"] if len(S_list) == 1 else None
+        return mse(rows), spearman([r["xp"] for r in rows], [r["act"] for r in rows]), caps
+    tr = {sl: run(train, "fdr", sl)[0] for sl in slopes}
+    best = min(tr, key=tr.get)
+    tr_own = run(train, "egen", cur_slope)[0]
+    v_own, v_fdr = run([valid], "egen", cur_slope), run([valid], "fdr", best)
+    gain = (v_own[0] - v_fdr[0]) / v_own[0]
+    res = {"trana_mse_egen": round(tr_own, 4), "trana_mse_fdr": {str(k): round(v, 4) for k, v in tr.items()},
+           "bast_lutning": best, "valid_egen": [round(v_own[0], 4), round(v_own[1], 4), v_own[2]],
+           "valid_fdr": [round(v_fdr[0], 4), round(v_fdr[1], 4), v_fdr[2]], "vinst": round(gain, 4),
+           "byt": gain >= MIN_GAIN and tr[best] < tr_own}
+    print(f"  träning: egen {tr_own:.4f}, FPL-svårighet " + ", ".join(f"{k}: {v:.4f}" for k, v in tr.items()))
+    print(f"  validering {VALID}: egen MSE {v_own[0]:.4f} ρ {v_own[1]:.3f} kapten {v_own[2]:.2f}  |  "
+          f"FPL-svårighet ({best}) MSE {v_fdr[0]:.4f} ρ {v_fdr[1]:.3f} kapten {v_fdr[2]:.2f}  ->  {'BYT' if res['byt'] else 'behåll egen'}")
+    return res
+
+
 def weight_search(seasons):
     """En vikt i taget: välj på träningssäsongerna, pröva på valideringssäsongen."""
     train = [seasons[s] for s in TRAIN if s in seasons]
@@ -586,7 +647,7 @@ def write_md(R):
         k = x["kapten"]
         L.append(f"| {s} | {k['omgangar']} | {fmt(k['egen'])} | {fmt(k['form5'])} | {fmt(k['mest_vald'])} | {fmt(k['bast'])} |")
     if R.get("fore") and R.get("vikter") is not None:
-        L += ["", "### Före och efter godkända ändringar", "",
+        L += ["", "### Före (inställningarna när körningen startade) och efter godkända ändringar", "",
               "| Säsong | MAE före | MAE efter | ρ före | ρ efter | Brier 10+ före | Brier 10+ efter | 10+ prognos före | 10+ prognos efter | 10+ utfall |",
               "|---|---|---|---|---|---|---|---|---|---|"]
         for s_, x in R["sasonger"].items():
@@ -602,6 +663,18 @@ def write_md(R):
         for k, v in R["vikter"].items():
             L.append(f"| {k} | {v['nu']} | {v['bast_trana']} | {v['valid_mse_nu']} | {v['valid_mse_ny']} | "
                      f"{v['vinst'] * 100:+.2f} % | {'byt' if v['byt'] else 'behåll'} |")
+    fd = R.get("fdr")
+    if fd:
+        L += ["", "### FPL:s svårighet mot egen lagstyrka", "",
+              "SquadPilot skriver i sitt repo att FPL:s egen svårighet (1–5) slog deras egna lagstyrkor när hela säsonger "
+              "spelades om. Prövat här på xP-felet. vaastavs svårighet är värdet i slutet av säsongen, vilket ger FPL:s "
+              "svårighet en liten fördel.", "",
+              "| | MSE träning | MSE " + VALID + " | ρ " + VALID + " | Kapten " + VALID + " |", "|---|---|---|---|---|",
+              f"| Egen lagstyrka | {fd['trana_mse_egen']} | {fd['valid_egen'][0]} | {fd['valid_egen'][1]} | {fmt(fd['valid_egen'][2])} |",
+              f"| FPL:s svårighet (lutning {fd['bast_lutning']}) | {fd['trana_mse_fdr'][str(fd['bast_lutning'])]} | "
+              f"{fd['valid_fdr'][0]} | {fd['valid_fdr'][1]} | {fmt(fd['valid_fdr'][2])} |",
+              "", f"Beslut: {'FPL:s svårighet används' if fd['byt'] else 'egen lagstyrka behålls'} "
+              f"({fd['vinst'] * 100:+.2f} % på {VALID}; kravet är minst {MIN_GAIN * 100:.1f} % och bättre även på träningen)."]
     bo = R.get("bonus")
     if bo:
         L += ["", "### Bonus kopplad till mål, assist och nolla", "",
@@ -681,7 +754,11 @@ def main():
     R["fore"] = {s: {"alla": x["alla"], "tackning": x["tackning"], "andel_10plus": x["andel_10plus"],
                      "brier_10plus": x["brier_10plus"], "minuter": x["minuter"]} for s, x in before.items()}
     R["inhopp_minuter"] = sub_minutes([seasons[s] for s in seasons if s != current])
-    accepted = {}
+    try:                       # tidigare godkända värden ligger kvar (de är redan inlästa som nuvarande värden)
+        with open(K.OUT, encoding="utf-8") as fh:
+            accepted = dict(((json.load(fh).get("backtest") or {}).get("params")) or {})
+    except Exception:
+        accepted = {}
     if not quick:
         print("Viktprov (xP) ...")
         R["vikter"] = weight_search(seasons)
@@ -689,6 +766,11 @@ def main():
             if v["byt"]:
                 setattr(m, k, v["bast_trana"])
                 accepted[k] = v["bast_trana"]
+        print("FPL:s svårighet mot egen lagstyrka (SquadPilots iakttagelse) ...")
+        R["fdr"] = fdr_search(seasons)
+        if R["fdr"] and R["fdr"]["byt"]:
+            m.TEAM_SOURCE, m.FDR_SLOPE = "fdr", R["fdr"]["bast_lutning"]
+            accepted.update({"TEAM_SOURCE": "fdr", "FDR_SLOPE": m.FDR_SLOPE})
         print("Bonus kopplad till mål, assist och nolla ...")
         R["bonus"] = bonus_search(seasons)
         if R["bonus"] and R["bonus"]["byt"]:

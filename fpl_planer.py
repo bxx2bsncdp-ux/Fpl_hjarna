@@ -59,6 +59,8 @@ EP_BLEND = 0.15        # andel av FPL:s ep_next nästa omgång: fångar skadenyh
 PRIOR_SCALE = 0.75     # positionssnittet för ordinarie (minst 450 min) gånger detta = utgångsläge för okända spelare
 START_RECENT_W = 0.75  # startchans: vikt för senaste omgångarna (resten: hela säsongen)
 XG_SHARE = 0.85        # mål-takt: andel xG (resten: faktiska mål, fångar avslutsförmåga)
+TEAM_SOURCE = "egen"   # matchsvårighet: "egen" (lagstyrka från xG och mål) eller "fdr" (FPL:s svårighet 1-5). Backtestas
+FDR_SLOPE = 0.12       # förväntade mål ändras så här mycket per steg i FPL:s svårighet. Backtestas
 XA_SHARE = 0.85        # assist-takt: andel xA (resten: faktiska assist)
 TEAM_XG_W = 0.65       # lagstyrka: andel xG (resten: faktiska mål)
 ROLL_VALUE = 1.3       # värdet av att spara ett fritt byte
@@ -661,7 +663,8 @@ CALIB_BOUNDS = {"DECAY_PLAYER": (0.6, 1.0), "OLDER_WEIGHT": (0.0, 1.0), "PRIOR_M
                 "DECAY_START": (0.5, 1.0), "DECAY_TEAM": (0.7, 1.0), "SIM_SCALE": (1.2, 4.0)}
 # vikter som tools/backtest.py får ändra (bara efter godkänt prov på en separat valideringssäsong)
 BT_BOUNDS = {"START_RECENT_W": (0.3, 1.0), "XG_SHARE": (0.5, 1.0), "XA_SHARE": (0.5, 1.0), "TEAM_XG_W": (0.3, 1.0),
-             "PRIOR_SCALE": (0.4, 1.2), "SUB_MINUTES": (10.0, 35.0), "MATCH_K": (0.0, 50.0)}
+             "PRIOR_SCALE": (0.4, 1.2), "SUB_MINUTES": (10.0, 35.0), "MATCH_K": (0.0, 50.0),
+             "FDR_SLOPE": (0.0, 0.3)}
 
 
 def _bps_ok(t):
@@ -693,6 +696,8 @@ def load_calibration():
         v = (bt.get("params") or {}).get(k)
         if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi:
             g[k] = float(v)
+    if (bt.get("params") or {}).get("TEAM_SOURCE") in ("egen", "fdr"):
+        g["TEAM_SOURCE"] = bt["params"]["TEAM_SOURCE"]
     bc = bt.get("bonus_cond")
     try:
         tab = {int(pos): {key: [float(x) for x in q] for key, q in t.items()} for pos, t in (bc or {}).items()}
@@ -1231,15 +1236,17 @@ def team_ratings(D):
 
 def fixture_lambdas(D, team, opp, home, diff):
     """(förväntade mål för, emot, anfallsfaktor mot lagets snitt, försvarsfaktor mot lagets snitt)."""
-    if D.has_ratings:
+    if D.has_ratings and TEAM_SOURCE != "fdr":
         hm = D.home if home else 1 / D.home
         lam_for = D.mu * D.att[team] * D.dfn[opp] * hm
         lam_ag = D.mu * D.att[opp] * D.dfn[team] / hm
         am, dm = D.dfn[opp] * hm, D.att[opp] / hm
     else:
-        m = 1 + 0.12 * (3 - diff)        # reserv när lagstyrka saknas: FPL:s svårighet 1-5. Antagande
+        # FPL:s svårighet 1-5 (reserv när lagstyrka saknas, eller TEAM_SOURCE = "fdr"). Lutning prövad i tools/backtest.py
+        m = 1 + FDR_SLOPE * (3 - diff)
         hm = 1.08 if home else 0.93
-        lam_for, lam_ag, am, dm = 1.4 * m * hm, 1.4 / (m * hm), m * hm, 1 / (m * hm)
+        mu = getattr(D, "mu", 1.4) if D.has_ratings else 1.4
+        lam_for, lam_ag, am, dm = mu * m * hm, mu / (m * hm), m * hm, 1 / (m * hm)
     odds = getattr(D, "sp_odds", None)
     if odds:
         fid = D.fx_id.get((team, opp) if home else (opp, team))
@@ -4418,6 +4425,9 @@ def main():
     D = load_all(cfg, horizon)
     D.calib = calib
     D.use_sp = bool(cfg.get("squadpilot"))
+    if D.use_sp and CI:      # SquadPilot saknar licens: deras siffror får aldrig hamna på den publika sidan
+        print("  ! SquadPilot används bara lokalt (a-Shell), inte i GitHub - avstängt för den här körningen")
+        D.use_sp = False
     D.use_us = bool(cfg.get("understat"))
     source_defaults(D)
     POS, CLUB = D.pos, D.club
