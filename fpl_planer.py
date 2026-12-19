@@ -228,6 +228,8 @@ def load_cfg():
     c.setdefault("bank", None)           # null = från FPL, annars miljoner (t.ex. 0.5)
     c.setdefault("fria_byten", None)     # null = beräknat, annars antal ...
     c.setdefault("fria_byten_gw", None)  # ... som bara gäller för den här omgången
+    c.setdefault("gjorda_byten", "")       # byten du redan gjort inför nästa omgång, t.ex. "Szoboszlai > Ødegaard"
+    c.setdefault("gjorda_byten_tid", None) # när de angavs (gäller fram till nästa deadline)
     c.setdefault("understat", True)      # Understat: xGChain och xGBuildup (skrapas, hämtas högst en gång per omgång)
     c.setdefault("squadpilot", False)    # SquadPilot saknar licens: används bara om du slår på det själv
     if os.environ.get("FPL_TEAM_ID"):
@@ -401,6 +403,101 @@ def load_all(cfg, horizon):
 
     load_manager(D, cfg, cur)
     return D
+
+
+TRANSFER_SEP = re.compile(r"\s*(?:->|→|>|\bin\b|\btill\b)\s*", re.I)
+
+
+def find_player(D, text, pool=None):
+    """Spelare från ett namn som 'Szoboszlai', 'Silva (BOU)' eller 'Bernardo Silva'. None om det är oklart."""
+    import unicodedata
+    def nm(x):
+        x = unicodedata.normalize("NFKD", str(x)).encode("ascii", "ignore").decode().lower()
+        return re.sub(r"[^a-z ]+", " ", x).split()
+    words = nm(text)
+    if not words:
+        return None
+    pool = list(pool if pool is not None else D.players)
+    shorts = {nm(t["short_name"])[0]: tid for tid, t in D.teams.items() if nm(t["short_name"])}
+    team = next((shorts[w] for w in words if w in shorts), None)
+    name = [w for w in words if w not in shorts] or words
+    def full(i):
+        p = D.players[i]
+        return nm(f'{p.get("first_name", "")} {p.get("second_name", "")}')
+    tiers = ([i for i in pool if nm(D.players[i]["web_name"]) == name],
+             [i for i in pool if full(i) == name],
+             [i for i in pool if all(w in full(i) + nm(D.players[i]["web_name"]) for w in name)])
+    for t in tiers:
+        if team is not None:
+            t = [i for i in t if D.club[i] == team]
+        if len(t) == 1:
+            return t[0]
+        if len(t) > 1:                       # flera med samma namn: den med flest minuter, om lag inte angetts
+            t.sort(key=lambda i: -f(D.players[i].get("minutes")))
+            if f(D.players[t[0]].get("minutes")) > 3 * f(D.players[t[1]].get("minutes")) + 90:
+                return t[0]
+            return None
+    return None
+
+
+def parse_transfers(text):
+    """'Szoboszlai > Ødegaard, Van Hecke > Muharemović' -> [('Szoboszlai', 'Ødegaard'), ...]"""
+    if isinstance(text, list):
+        text = ",".join(x if isinstance(x, str) else " > ".join(x) for x in text)
+    out = []
+    for part in re.split(r"[,;\n]+", str(text or "")):
+        bits = [b.strip() for b in TRANSFER_SEP.split(part.strip(), maxsplit=1)]
+        if len(bits) == 2 and bits[0] and bits[1]:
+            out.append((bits[0], bits[1]))
+    return out
+
+
+def in_window(D, stamp):
+    """Sant om tidpunkten ligger mellan förra deadline och nästa (det du angett gäller bara den omgången)."""
+    try:
+        ts = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        ts = ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return False
+    prev = D.deadlines.get(D.next_gw - 1)
+    nxt = parse_time(D.deadline)
+    return (prev is None or ts > prev) and (nxt is None or ts < nxt)
+
+
+def manual_transfers_valid(D, cfg):
+    """Angivna byten gäller bara mellan förra deadline och nästa (sedan syns de i FPL:s API)."""
+    return bool(cfg.get("gjorda_byten")) and in_window(D, cfg.get("gjorda_byten_tid"))
+
+
+def apply_manual_transfers(D, cfg):
+    """Byten du redan gjort i appen inför nästa omgång (FPL:s öppna API visar dem först efter deadline)."""
+    D.manual_errors = []
+    if not manual_transfers_valid(D, cfg):
+        return
+    ft_before = D.ft_est
+    n0 = len(D.pending)
+    for out_txt, in_txt in parse_transfers(cfg.get("gjorda_byten")):
+        o = find_player(D, out_txt, D.squad)
+        i = find_player(D, in_txt, [x for x in D.players if x not in D.squad and D.pos[x] == D.pos.get(o, 0)] if o else None)
+        if o is None or i is None:
+            D.manual_errors.append(f"{out_txt} > {in_txt}: hittade inte {'spelaren i din trupp' if o is None else in_txt}")
+            continue
+        sell = D.sell.pop(o, D.cost[o])
+        D.squad[D.squad.index(o)] = i
+        D.bank_api += sell - D.cost[i]
+        D.sell[i] = D.cost[i]
+        D.buy[i] = D.cost[i]
+        D.buy.pop(o, None)
+        D.pending.append({"element_out": o, "element_in": i, "element_out_cost": sell, "element_in_cost": D.cost[i],
+                          "manual": True})
+    made = len(D.pending) - n0
+    D.pending_hits = max(0, made - ft_before)
+    D.ft_est = max(0, ft_before - made)
+    D.value = sum(D.sell[x] for x in D.squad) + D.bank_api
+    for e in D.manual_errors:
+        print(f"  ! gjorda byten: {e}")
+    if made:
+        print(f"  {made} byte(n) du redan gjort räknas in" + (f" (−{4 * D.pending_hits} redan taget)" if D.pending_hits else ""))
 
 
 def load_manager(D, cfg, cur):
@@ -3135,7 +3232,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     # ---------------------------------------------------------------- topp
     rank = e.get("summary_overall_rank") or 0
     rank_s = (f"{rank / 1e6:.2f}M" if rank >= 1e6 else f"{rank / 1000:.0f}k" if rank >= 10000 else str(rank)) if rank else "–"
-    kpis = [(money(bank) + "m", "Bank"), (str(ft), "Fria byten" + ("" if cfg.get("_ft_manual") else " (ber.)")),
+    kpis = [(money(bank) + "m", "Bank"), (str(ft), ("Fria byten kvar" if D.pending else "Fria byten") + ("" if cfg.get("_ft_manual") or any(t.get("manual") for t in D.pending) else " (ber.)")),
             (f"{now['pts']:.0f}", f"xP GW{gw0}")]
     dlt = parse_time(D.deadline)
     dl = sv_dag(dlt, True) if dlt else D.deadline
@@ -3171,6 +3268,12 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         nowh += '<div class="s" style="margin-top:8px;font-weight:700">Redan gjort i appen</div>'
         for t in D.pending:
             nowh += transfer_row(D, t["element_out"], t["element_in"], {t["element_out"]: t["element_out_cost"]}, done=True)
+        if getattr(D, "pending_hits", 0):
+            nowh += f'<div class="hit">−{4 * D.pending_hits} redan taget</div>'
+        nowh += (f'<div class="when">Fria byten kvar: <b>{ft}</b> · bank {money(bank)}m'
+                 + (' · angivna av dig' if any(t.get("manual") for t in D.pending) else "") + '</div>')
+    for e in getattr(D, "manual_errors", []):
+        nowh += f'<div class="wl">Gjorda byten: {esc(e)}. Skriv som i FPL, t.ex. "Silva (BOU)".</div>'
     if now["moves"]:
         n = len(now["moves"])
         nowh += f'<div class="big">{n} byte{"n" if n > 1 else ""}</div>'
@@ -3190,7 +3293,14 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         nowh += ('<div class="big">Spara bytet</div><div class="s">Inget byte ger tillräckligt just nu. '
                  'Du får ett extra fritt byte nästa omgång.</div>')
         nowh += why_box(explain_step(D, now, alts))
-    nowh += warn + "</div>"
+    how = ('På sidan: tryck <b>Uppdatera nu</b> → <b>Run workflow</b> och skriv bytena i rutan <b>byten</b>, '
+           't.ex. <i>Szoboszlai &gt; Ødegaard, Van Hecke &gt; Muharemović</i>. I a-Shell: kör <code>python3 fpl_planer.py</code> '
+           'och svara på frågan om gjorda byten.' if CI else
+           'Kör <code>python3 fpl_planer.py</code> (utan snabb) och svara på frågan om gjorda byten, '
+           't.ex. <i>Szoboszlai &gt; Ødegaard, Van Hecke &gt; Muharemović</i>.')
+    nowh += (warn + f'<details class="why"><summary>Har du redan gjort byten?</summary><ul class="in"><li>{how}</li>'
+             '<li>FPL visar inte byten före deadline, så planeraren vet inte om dem annars. De gäller fram till deadline.</li>'
+             '</ul></details></div>')
     pitch_html = (f'<h2>Startelvan <small>GW{gw0}</small></h2>'
                   + pitch(D, now["xi"], now["bench"], now["cap"], now["vice"], xp0))
 
@@ -3731,12 +3841,26 @@ def main():
         choose_league(D, cfg)
         save_cfg(cfg)
 
+    D.pending_hits = 0
+    if not quick:
+        cur_txt = cfg.get("gjorda_byten") if manual_transfers_valid(D, cfg) else ""
+        cur_txt = cur_txt if isinstance(cur_txt, str) else ", ".join(f"{a} > {b}" for a, b in parse_transfers(cur_txt))
+        t = ask(f"Byten du redan gjort inför GW{D.next_gw}, t.ex. 'Szoboszlai > Ødegaard, Van Hecke > Muharemović' "
+                f"(Enter = {'samma' if cur_txt else 'inga'}, 0 = rensa)", "")
+        if t.strip() == "0":
+            cfg["gjorda_byten"], cfg["gjorda_byten_tid"] = "", None
+        elif t.strip():
+            cfg["gjorda_byten"] = t.strip()
+            cfg["gjorda_byten_tid"] = datetime.now(timezone.utc).isoformat(timespec="minutes")
+        save_cfg(cfg)
+    apply_manual_transfers(D, cfg)
     bank, ft = D.bank_api, D.ft_est
     cfg["_bank_manual"] = cfg["_ft_manual"] = False
     saved_ft = cfg.get("ft_manual")
     if saved_ft and saved_ft.get("gw") == D.next_gw:
         ft, cfg["_ft_manual"] = int(saved_ft["ft"]), True
-    if cfg.get("fria_byten") is not None and cfg.get("fria_byten_gw") in (None, D.next_gw):
+    if cfg.get("fria_byten") is not None and (cfg.get("fria_byten_gw") == D.next_gw or in_window(D, cfg.get("fria_byten_tid"))
+                                              or (cfg.get("fria_byten_gw") is None and not cfg.get("fria_byten_tid"))):
         ft, cfg["_ft_manual"] = int(cfg["fria_byten"]), True
     if cfg.get("bank") is not None:
         bank, cfg["_bank_manual"] = int(round(float(str(cfg["bank"]).replace(",", ".")) * 10)), True
@@ -3748,12 +3872,13 @@ def main():
                 cfg["_bank_manual"] = True
             except ValueError:
                 print("  Ogiltigt belopp, använder FPL:s siffra.")
-        t = ask(f"Fria byten - kolla i appen (Enter = {ft}{'' if cfg['_ft_manual'] else ', beräknat'})", "")
+        t = ask(f"Fria byten kvar - kolla i appen (Enter = {ft}{'' if cfg['_ft_manual'] else ', beräknat'})", "")
         if t.isdigit():
             ft = int(t)
             cfg["_ft_manual"] = True
             cfg["ft_manual"] = {"gw": D.next_gw, "ft": ft}
             cfg["fria_byten"], cfg["fria_byten_gw"] = ft, D.next_gw
+            cfg["fria_byten_tid"] = datetime.now(timezone.utc).isoformat(timespec="minutes")
         save_cfg(cfg)
     names = {p["web_name"].lower(): i for i, p in D.players.items()}
     avoid = [names[a.lower()] for a in cfg.get("avoid", []) if a.lower() in names]

@@ -3,7 +3,16 @@ name: FPL-planeraren
 on:
   schedule:
     - cron: "17 5,11,17,23 * * *"   # fyra gånger per dygn (UTC)
-  workflow_dispatch: {}              # knappen "Uppdatera nu" / Run workflow
+  workflow_dispatch:                 # knappen "Uppdatera nu" / Run workflow
+    inputs:
+      byten:
+        description: "Byten du redan gjort inför nästa omgång, t.ex. Szoboszlai > Ødegaard, Van Hecke > Muharemović (0 = rensa)"
+        required: false
+        default: ""
+      fria_byten:
+        description: "Fria byten kvar efter dina byten (tomt = räkna själv)"
+        required: false
+        default: ""
 
 permissions:
   contents: write    # sparar data/processed/ (modellens xP per omgång)
@@ -49,17 +58,40 @@ jobs:
           key: data-raw-${{ github.run_id }}
           restore-keys: data-raw-
 
+      - name: Spara det du angav (byten och fria byten)
+        if: github.event_name == 'workflow_dispatch' && (inputs.byten != '' || inputs.fria_byten != '')
+        env:
+          BYTEN: ${{ inputs.byten }}
+          FRIA: ${{ inputs.fria_byten }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from datetime import datetime, timezone
+          p = "fpl_installningar.json"
+          c = json.load(open(p, encoding="utf-8"))
+          b, ft = os.environ.get("BYTEN", "").strip(), os.environ.get("FRIA", "").strip()
+          now = datetime.now(timezone.utc).isoformat(timespec="minutes")
+          if b == "0":
+              c["gjorda_byten"], c["gjorda_byten_tid"] = "", None
+          elif b:
+              c["gjorda_byten"], c["gjorda_byten_tid"] = b, now
+          if ft.isdigit():
+              c["fria_byten"], c["fria_byten_gw"], c["fria_byten_tid"] = int(ft), None, now
+          json.dump(c, open(p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+          print("Sparat:", c.get("gjorda_byten"), c.get("fria_byten"))
+          PY
+
       - name: Kör planeraren
         run: python fpl_planer.py
 
-      - name: Spara data/processed/ (prognoser)
+      - name: Spara prognoser och inställningar
         run: |
-          if [ -n "$(git status --porcelain data/processed/ 2>/dev/null)" ]; then
+          if [ -n "$(git status --porcelain data/processed/ fpl_installningar.json 2>/dev/null)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add data/processed/
-            git commit -m "prognoser: modellens xP"
-            git push
+            git add data/processed/ fpl_installningar.json
+            git commit -m "prognoser och inställningar"
+            for i in 1 2 3 4; do git pull --rebase && git push && break; sleep $((i * 5)); done
           fi
 
       - uses: actions/configure-pages@v5
