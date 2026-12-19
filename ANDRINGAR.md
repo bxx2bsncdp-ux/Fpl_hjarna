@@ -1,11 +1,11 @@
-# Ändringar från 3.1 till 3.6
+# Ändringar från 3.1 till 4.0
 
 Varje punkt är märkt med en av tre typer:
 - **Fel:** något räknades fel i 3.1.
 - **Begränsning:** en modellbegränsning som nu mäts eller hanteras.
 - **Förbättring:** nytt eller bättre.
 
-Versionerna motsvarar faserna i uppdraget: 3.2 är fas 2, 3.3 fas 3 och så vidare. Fas 1 var bara granskning och ändrade ingen kod.
+Versionerna motsvarar faserna i uppdraget: 3.2 är fas 2, 3.3 fas 3 och så vidare. Fas 1 var bara granskning och ändrade ingen kod. 4.0 är samma kod som 3.6, med det nya versionsnumret när hela uppdraget var klart.
 
 ## 3.2: regler och tester (fas 2)
 
@@ -84,5 +84,6 @@ Versionerna motsvarar faserna i uppdraget: 3.2 är fas 2, 3.3 fas 3 och så vida
 | 3.4 | 35 |
 | 3.5 | 43 |
 | 3.6 | 48 |
+| 4.0 | 48 |
 
 Alla tester går igenom på Python 3.9 och 3.13.

@@ -1,6 +1,6 @@
-# Testresultat 3.6
+# Testresultat 4.0
 
-Körda 2026-12-19 på sparad data (`data/raw/`, `data/raw/vaastav/`), med Python 3.13 och 3.9.
+Körda 2026-12-19 på 3.6, som är samma kod som 4.0 utom versionsnumret. Enhetstesterna är körda igen på 4.0. Körningarna gjordes på sparad data (`data/raw/`, `data/raw/vaastav/`), med Python 3.13 och 3.9.
 "Utan nät" betyder att all trafik spärrades med en proxy som inte svarar.
 
 ## Enhetstester
