@@ -13,46 +13,46 @@
   },
   {
    "lag": "FUL",
-   "matcher": 15,
+   "matcher": 16,
    "faktiska": 7,
-   "modell_lag": 4.0,
-   "modell_mv": 3.8,
+   "modell_lag": 3.7,
+   "modell_mv": 3.3,
    "mv": "Leno",
-   "skillnad": -3.2
+   "skillnad": -3.7
   },
   {
    "lag": "BOU",
-   "matcher": 15,
-   "faktiska": 7,
-   "modell_lag": 4.1,
-   "modell_mv": 3.9,
+   "matcher": 16,
+   "faktiska": 8,
+   "modell_lag": 4.5,
+   "modell_mv": 4.4,
    "mv": "Petrović",
-   "skillnad": -3.1
+   "skillnad": -3.6
   },
   {
    "lag": "HUL",
-   "matcher": 15,
+   "matcher": 16,
    "faktiska": 7,
    "modell_lag": 4.5,
-   "modell_mv": 4.3,
+   "modell_mv": 4.2,
    "mv": "Tzolakis",
-   "skillnad": -2.7
+   "skillnad": -2.8
   },
   {
    "lag": "IPS",
    "matcher": 15,
    "faktiska": 0,
    "modell_lag": 2.6,
-   "modell_mv": 2.7,
+   "modell_mv": 2.8,
    "mv": "Walton",
-   "skillnad": 2.7
+   "skillnad": 2.8
   },
   {
    "lag": "LEE",
-   "matcher": 15,
-   "faktiska": 8,
-   "modell_lag": 5.7,
-   "modell_mv": 5.3,
+   "matcher": 16,
+   "faktiska": 9,
+   "modell_lag": 6.6,
+   "modell_mv": 6.3,
    "mv": "Trafford",
    "skillnad": -2.7
   },
@@ -61,9 +61,9 @@
    "matcher": 16,
    "faktiska": 6,
    "modell_lag": 3.9,
-   "modell_mv": 3.6,
+   "modell_mv": 3.7,
    "mv": "Kelleher",
-   "skillnad": -2.4
+   "skillnad": -2.3
   },
   {
    "lag": "LIV",
@@ -120,30 +120,30 @@
    "skillnad": -0.9
   },
   {
+   "lag": "MCI",
+   "matcher": 16,
+   "faktiska": 6,
+   "modell_lag": 5.2,
+   "modell_mv": 5.3,
+   "mv": "Donnarumma",
+   "skillnad": -0.7
+  },
+  {
    "lag": "EVE",
    "matcher": 15,
    "faktiska": 4,
-   "modell_lag": 3.3,
-   "modell_mv": 3.3,
+   "modell_lag": 3.4,
+   "modell_mv": 3.4,
    "mv": "Pickford",
-   "skillnad": -0.7
+   "skillnad": -0.6
   },
   {
    "lag": "AVL",
    "matcher": 15,
    "faktiska": 5,
-   "modell_lag": 4.1,
+   "modell_lag": 4.2,
    "modell_mv": 4.5,
    "mv": "Suzuki",
-   "skillnad": -0.5
-  },
-  {
-   "lag": "MCI",
-   "matcher": 15,
-   "faktiska": 5,
-   "modell_lag": 4.5,
-   "modell_mv": 4.5,
-   "mv": "Donnarumma",
    "skillnad": -0.5
   },
   {
@@ -151,36 +151,36 @@
    "matcher": 16,
    "faktiska": 4,
    "modell_lag": 4.5,
-   "modell_mv": 4.4,
+   "modell_mv": 4.5,
    "mv": "Horníček",
-   "skillnad": 0.4
+   "skillnad": 0.5
   },
   {
    "lag": "CHE",
    "matcher": 15,
    "faktiska": 3,
-   "modell_lag": 3.3,
+   "modell_lag": 3.4,
    "modell_mv": 3.2,
    "mv": "Martinez",
    "skillnad": 0.2
-  },
-  {
-   "lag": "COV",
-   "matcher": 15,
-   "faktiska": 3,
-   "modell_lag": 2.8,
-   "modell_mv": 2.9,
-   "mv": "Rushworth",
-   "skillnad": -0.1
   },
   {
    "lag": "TOT",
    "matcher": 15,
    "faktiska": 6,
    "modell_lag": 6.2,
-   "modell_mv": 6.0,
+   "modell_mv": 6.1,
    "mv": "Kinsky",
-   "skillnad": 0.0
+   "skillnad": 0.1
+  },
+  {
+   "lag": "COV",
+   "matcher": 16,
+   "faktiska": 3,
+   "modell_lag": 3.0,
+   "modell_mv": 3.0,
+   "mv": "Rushworth",
+   "skillnad": -0.0
   }
  ]
 }
