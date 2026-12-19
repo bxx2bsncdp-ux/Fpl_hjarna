@@ -5,7 +5,7 @@
   "avoid": [],
   "huvudliga": "ÅsaFPL",
   "bank": null,
-  "fria_byten": null,
+  "fria_byten": 0,
   "fria_byten_gw": null,
   "league": 626946,
   "league_focus": 626946,
@@ -23,6 +23,7 @@
     "vaastav": "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}/gws/merged_gw.csv"
   },
   "understat": true,
-  "gjorda_byten": "",
-  "gjorda_byten_tid": null
+  "gjorda_byten": "Szoboszlai> ødegaard, van hecke > Muharemovic",
+  "gjorda_byten_tid": "2026-12-19T09:51+00:00",
+  "fria_byten_tid": "2026-12-19T09:51+00:00"
 }
