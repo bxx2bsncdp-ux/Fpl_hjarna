@@ -18,6 +18,9 @@
     "shirt": "https://fantasy.premierleague.com/dist/img/shirts/standard/shirt_{code}{gk}-66.webp",
     "badge": "https://resources.premierleague.com/premierleague/badges/70/t{code}.png",
     "font_css": "https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&display=swap",
+    "understat_api": "https://understat.com/getLeagueData/EPL/{season}",
+    "understat_league": "https://understat.com/league/EPL/{season}",
     "vaastav": "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}/gws/merged_gw.csv"
-  }
+  },
+  "understat": true
 }

@@ -35,6 +35,7 @@ Resultatet sparas i `data/processed/kalibrering.json`, som planeraren läser. Ar
 |---|---|---|
 | FPL:s API (`urls.fpl_api`) | `load_all`, `load_manager`, `load_rivals` | Spelare, matcher, ditt lag, ligan. `bootstrap-static` och `fixtures` hämtas högst en gång i timmen; uppställningar och live-poäng sparas för gott när omgången är klar |
 | FPL-Core-Insights (`urls.core_*`) | `load_cups`, `load_core` | Cup- och Europamatcher, straffar, avslut, målvakter |
+| Understat (`urls.understat_*`) | `load_understat` | xGChain och xGBuildup per 90 i Statistik. Skrapas (inget officiellt API), högst en gång per omgång, sparas som CSV i `data/raw/`. Spelare kopplas via namn och lag; omatchade loggas i `data/raw/understat_omatchade.txt`. Stängs av med `"understat": false` |
 | vaastav/Fantasy-Premier-League (`urls.vaastav`, MIT) | `tools/kalibrera.py` | Bara kalibrering och backtest |
 | SquadPilot (`urls.squadpilot`) | `load_squadpilot` | Avstängd (`"squadpilot": false`): repot saknar licens |
 

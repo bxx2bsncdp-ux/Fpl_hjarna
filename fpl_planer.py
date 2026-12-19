@@ -171,10 +171,13 @@ DEFAULT_URLS = {
     "shirt": "https://fantasy.premierleague.com/dist/img/shirts/standard/shirt_{code}{gk}-66.webp",
     "badge": "https://resources.premierleague.com/premierleague/badges/70/t{code}.png",
     "font_css": "https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&display=swap",
+    "understat_api": "https://understat.com/getLeagueData/EPL/{season}",
+    "understat_league": "https://understat.com/league/EPL/{season}",
     "vaastav": "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}/gws/merged_gw.csv",
 }
 URL_GLOBALS = {"fpl_api": "API", "core_fixtures": "CORE_URL", "core_tournament": "CORE_BASE", "squadpilot": "SP_URL",
-               "shirt": "SHIRT_URL", "badge": "BADGE_URL", "font_css": "FONT_CSS_URL"}
+               "shirt": "SHIRT_URL", "badge": "BADGE_URL", "font_css": "FONT_CSS_URL",
+               "understat_api": "US_API_URL", "understat_league": "US_LEAGUE_URL"}
 
 
 def apply_urls(c):
@@ -225,6 +228,7 @@ def load_cfg():
     c.setdefault("bank", None)           # null = från FPL, annars miljoner (t.ex. 0.5)
     c.setdefault("fria_byten", None)     # null = beräknat, annars antal ...
     c.setdefault("fria_byten_gw", None)  # ... som bara gäller för den här omgången
+    c.setdefault("understat", True)      # Understat: xGChain och xGBuildup (skrapas, hämtas högst en gång per omgång)
     c.setdefault("squadpilot", False)    # SquadPilot saknar licens: används bara om du slår på det själv
     if os.environ.get("FPL_TEAM_ID"):
         c["team_id"] = parse_team_id(os.environ["FPL_TEAM_ID"]) or c.get("team_id")
@@ -788,6 +792,154 @@ def core_rates(D, i):
     return {"npxg90": max(0.0, c["xg"] - PEN_XG * pens) / m90, "xgot90": c["xgot"] / m90,
             "box90": c["touches_opposition_box"] / m90, "pens": pens, "gp": c["goals_prevented"],
             "gp90": c["goals_prevented"] / m90, "min": c["minutes_played"]}
+
+
+# ======================================================================= Understat
+
+US_API_URL = DEFAULT_URLS["understat_api"]
+US_LEAGUE_URL = DEFAULT_URLS["understat_league"]
+US_FIELDS = ("time", "games", "xG", "npxG", "xA", "xGChain", "xGBuildup", "shots", "key_passes")
+US_TEAM_ALIAS = {"manchester city": "man city", "manchester united": "man utd", "newcastle united": "newcastle",
+                 "nottingham forest": "nott'm forest", "tottenham": "spurs", "wolverhampton wanderers": "wolves",
+                 "west ham": "west ham", "brighton": "brighton", "leeds": "leeds", "sunderland": "sunderland"}
+
+
+def _norm(x):
+    import unicodedata
+    x = unicodedata.normalize("NFKD", str(x)).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z' ]+", " ", x).strip()
+
+
+def _us_parse(text):
+    """Spelarlistan ur Understats svar: JSON från deras dataadress, eller JSON.parse('...') i ligasidan."""
+    try:
+        d = json.loads(text)
+        pl = d.get("players") if isinstance(d, dict) else d
+        if isinstance(pl, list) and pl and "player_name" in pl[0]:
+            return pl
+    except ValueError:
+        pass
+    m = re.search(r"playersData\s*=\s*JSON\.parse\('(.*?)'\)", text, re.S)
+    if m:
+        try:
+            return json.loads(m.group(1).encode("utf-8").decode("unicode_escape"))
+        except ValueError:
+            return None
+    return None
+
+
+def load_understat(D):
+    """Understat (understat.com): xG, npxG, xA, xGChain och xGBuildup per spelare för säsongen.
+    Inget officiellt API: sidan läses som en webbläsare skulle göra, högst en gång per omgång, och sparas som CSV
+    i data/raw. Spelare kopplas via namn och lag; de som inte går att koppla loggas i data/raw/understat_omatchade.txt."""
+    import csv
+    D.us, D.us_ok = {}, False
+    if not getattr(D, "use_us", False) or os.environ.get("FPL_MOCK"):
+        return
+    first = D.deadlines.get(1)
+    if not first:
+        return
+    season = str(first.year)
+    os.makedirs(CACHE, exist_ok=True)
+    fp = os.path.join(CACHE, f"understat_{season}_GW{D.last_done}.csv")
+    rows = None
+    if os.path.exists(fp) and os.path.getsize(fp) > 0:
+        with open(fp, encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+    if rows is None:
+        print("Hämtar Understat ...")
+        for url in (US_API_URL, US_LEAGUE_URL):
+            try:
+                req = urllib.request.Request(url.format(season=season), headers={"User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    text = r.read().decode("utf-8", "replace")
+            except Exception as e:
+                text = ""
+                print(f"  ! Understat svarade inte ({type(e).__name__})")
+            pl = _us_parse(text) if text else None
+            if pl:
+                rows = [{k: p.get(k, "") for k in ("id", "player_name", "team_title", "position") + US_FIELDS} for p in pl]
+                with open(fp, "w", encoding="utf-8", newline="") as fh:
+                    w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+                    w.writeheader()
+                    w.writerows(rows)
+                break
+            if "come back soon" in text:
+                print("  ! Understat är nere just nu (\"We will come back soon\") - fortsätter utan")
+                break
+    if not rows:
+        old = sorted(x for x in os.listdir(CACHE) if x.startswith(f"understat_{season}_GW"))
+        if old:                                           # senaste sparade omgången hellre än inget
+            with open(os.path.join(CACHE, old[-1]), encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            print(f"  ! använder sparad Understat-data ({old[-1]})")
+    if not rows:
+        return
+    # lag: Understats namn -> FPL-lag
+    fpl_team = {}
+    for tid, t in D.teams.items():
+        fpl_team[_norm(t["name"])] = tid
+        fpl_team[_norm(t.get("short_name", ""))] = tid
+    def team_of(title):
+        out = []
+        for part in str(title).split(","):         # spelare som bytt lag: "Lag A,Lag B" - senaste sist
+            n = _norm(part)
+            tid = fpl_team.get(US_TEAM_ALIAS.get(n, n)) or fpl_team.get(n)
+            if not tid and n:                       # "Ipswich" mot "Ipswich Town": första ordet om det är unikt
+                hits = {v for k, v in fpl_team.items() if k and k.split()[0] == n.split()[0]}
+                tid = hits.pop() if len(hits) == 1 else None
+            if tid:
+                out.append(tid)
+        return out
+    by_team = {}
+    for i, p in D.players.items():
+        by_team.setdefault(D.club[i], []).append(i)
+    unmatched = []
+    for r in rows:
+        teams = team_of(r.get("team_title", ""))
+        name = _norm(r.get("player_name", ""))
+        toks = name.split()
+        hit = None
+        for tid in reversed(teams):
+            cands = by_team.get(tid, [])
+            exact = [i for i in cands if _norm(f'{D.players[i].get("first_name", "")} {D.players[i].get("second_name", "")}') == name]
+            if len(exact) == 1:
+                hit = exact[0]
+                break
+            tiers = ([i for i in cands if _norm(D.players[i]["web_name"]) == name],          # samma visningsnamn
+                     [i for i in cands if toks and _norm(D.players[i].get("first_name", "")).split()[:1] == toks[:1]
+                      and _norm(D.players[i].get("second_name", "")).split()[-1:] == toks[-1:]],  # förnamn + efternamn
+                     [i for i in cands if toks and (_norm(D.players[i]["web_name"]).split()[-1:] == toks[-1:]
+                      or _norm(D.players[i].get("second_name", "")).split()[-1:] == toks[-1:])])  # bara efternamn
+            for t in tiers:
+                if len(t) == 1:
+                    hit = t[0]
+                    break
+                if len(t) > 1:
+                    break                           # flera möjliga: hellre ingen koppling än fel spelare
+            if hit is not None:
+                break
+        if hit is None or hit in D.us:
+            unmatched.append(f'{r.get("player_name")} ({r.get("team_title")})')
+            continue
+        D.us[hit] = {k: f(r.get(k)) for k in US_FIELDS}
+    D.us_ok = bool(D.us)
+    try:
+        with open(os.path.join(CACHE, "understat_omatchade.txt"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(sorted(unmatched)) + "\n")
+    except OSError:
+        pass
+    print(f"  Understat: {len(D.us)} spelare kopplade, {len(unmatched)} utan träff (se data/raw/understat_omatchade.txt)")
+
+
+def us_rates(D, i):
+    """xGChain och xGBuildup per 90 från Understat (None om data saknas eller under 90 min)."""
+    u = getattr(D, "us", {}).get(i)
+    if not u or u["time"] < 90:
+        return None
+    m90 = u["time"] / 90
+    return {"chain90": u["xGChain"] / m90, "build90": u["xGBuildup"] / m90, "npxg90": u["npxG"] / m90,
+            "xa90": u["xA"] / m90, "kp90": u["key_passes"] / m90}
 
 
 def strength_prior(D):
@@ -3321,11 +3473,15 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             cr = core_rates(D, i)
             if D.core_ok:
                 row += ([f"{cr['npxg90']:.2f}", f"{cr['xgot90']:.2f}", f"{cr['box90']:.1f}"] if cr else ["–", "–", "–"])
+            if D.us_ok:
+                ur = us_rates(D, i)
+                row += ([f"{ur['chain90']:.2f}", f"{ur['build90']:.2f}"] if ur else ["–", "–"])
             row += [f"{D.xp_h[i] / (D.cost[i] / 10):.2f}", f"{D.glob_own[i] * 100:.1f}%", signed(net, 0) + "k",
                     f"<span class='mut'>{'-'.join(str(m) for m in ft_['recent_min'])}</span>", esc(", ".join(extra))]
             rows.append(row)
         heads = ["Spelare", "xP", f"GW{gw0}", "Pris", "Start"] + (["Start (SP)"] if sp0 else []) + ["xG/90", "xA/90"] + (["DC"] if pos in DC_THRESHOLD else []) \
             + (["Rädd/90"] if pos == 1 else []) + (["npxG/90", "xGOT/90", "Box/90"] if D.core_ok else []) \
+            + (["xGChain/90", "xGBuild/90"] if D.us_ok else []) \
             + ["xP/£", "Ägd", "Netto", "Minuter", "Fasta"]
         k_own = heads.index("Ägd")                       # Ägd flyttas till femte kolumnen
         order = [0, 1, 2, 3, k_own] + [k for k in range(4, len(heads)) if k != k_own]
@@ -3355,7 +3511,8 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                       + '<div class="note">Bra för försvarare som tar hörnor eller nickar in dem.</div></div></details>')
     stat_html = (f'{stat_html}'
                  '<div class="note">Start = chans att starta. DC = andel starter med defensiva bidrag över tröskeln (+2 p). '
-                 'Pris ↑/↓ = trolig prisändring i natt (nettoköp i förhållande till antal ägare). Netto = köpt minus sålt denna omgång i tusental. Kolumnen Spelare står still när du sveper.</div>')
+                 + ('xGChain = xG i alla anfall spelaren var med i, xGBuild = samma utan skott och sista passning (Understat). ' if D.us_ok else '')
+                 + 'Pris ↑/↓ = trolig prisändring i natt (nettoköp i förhållande till antal ägare). Netto = köpt minus sålt denna omgång i tusental. Kolumnen Spelare står still när du sveper.</div>')
 
     # ---------------------------------------------------------------- ditt lag
     flags = ""
@@ -3455,6 +3612,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             'xP = förväntade poäng från egen modell med FPL:s poängregler: speltid, xG/xA, nollor och insläppta mål från lagens xG, '
             'räddningar, defensiva bidrag, bonus, kort och skador. Matchdata: <a href="https://github.com/olbauday/FPL-Core-Insights">FPL-Core-Insights</a> '
             '(cupmatcher, straffar, avslut, målvakter). '
+            + ('xGChain och xGBuildup: <a href="https://understat.com">Understat</a>. ' if getattr(D, "us_ok", False) else "")
             + (f'Andra modell: <a href="https://github.com/baliddeki/squadpilot-models">SquadPilot-models</a> (genererad {esc(D.sp_gen)}), '
                f'väger {int(getattr(D, "sp_weight", SP_W) * 100)} % i xP, plus matchodds och startchans för nya spelare. ' if getattr(D, "sp", None) else "")
             + (f'Kalibrerad {esc(D.calib.get("created", ""))} på {D.calib.get("n_matches", 0)} matcher '
@@ -3510,6 +3668,7 @@ def source_defaults(D):
     D.core, D.core_ok, D.euro, D.team_pen, D.team_setxg = {}, False, {}, {}, {}
     D.sp, D.sp_odds, D.sp_eo, D.sp_priors, D.sp_gen, D.sp_eo_gen = {}, {}, {}, {}, "", ""
     D.hist_prior = {}
+    D.us, D.us_ok = {}, False
     D.ref = None
     D.glob_own = {i: f(p.get("selected_by_percent")) / 100 for i, p in D.players.items()}
 
@@ -3557,10 +3716,12 @@ def main():
     D = load_all(cfg, horizon)
     D.calib = calib
     D.use_sp = bool(cfg.get("squadpilot"))
+    D.use_us = bool(cfg.get("understat"))
     source_defaults(D)
     POS, CLUB = D.pos, D.club
     safe(load_cups, D)
     safe(load_core, D)
+    safe(load_understat, D)
     safe(load_squadpilot, D)
     focus = focus_league(D, cfg)
     if focus and cfg.get("league_focus") != focus:   # första gången: byt till huvudligan

@@ -1,0 +1,123 @@
+# Statistik som FPL-planeraren använder
+
+**xP** = statistiken påverkar de förväntade poängen och därmed planen.
+**Visas** = statistiken visas på sidan men ändrar inte xP.
+
+## FPL:s API
+
+### Spelare (`bootstrap-static` → `elements`)
+
+| Fält | Används till |
+|---|---|
+| `expected_goals`, `expected_assists` | xP: mål- och assisttakt per 90 minuter (85 % xG/xA, 15 % faktiska mål/assist) |
+| `goals_scored`, `assists` | xP: 15 % av mål- och assisttakten |
+| `bonus` | xP: bonuspoäng per 90 |
+| `saves` | xP: räddningar per 90 (målvakter) |
+| `yellow_cards`, `red_cards` | xP: kortavdrag per 90, och risk för avstängning när en spelare är ett gult från avstängning |
+| `defensive_contribution` | xP: andel matcher över gränsen för +2 (försvarare 10, mittfältare och anfallare 12) |
+| `minutes`, `starts` | xP: startchans och minuter per start |
+| `ep_next` | xP: väger 15 % i nästa omgång. Sparas också i prognosfilen |
+| `ep_this` | Sparas i prognosfilen (för träffsäkerhet) |
+| `status`, `chance_of_playing_next_round`, `news` | xP: chans att vara tillgänglig, och datum för återkomst ur nyhetstexten |
+| `penalties_order` | xP: förste straffskytt får lagets straff-xG |
+| `direct_freekicks_order`, `corners_and_indirect_freekicks_order` | Visas: fasta situationer i Statistik |
+| `now_cost`, `cost_change_start` | Pris, budget och säljpris |
+| `selected_by_percent` | Ägande, difs och troliga kaptener hos rivaler |
+| `transfers_in_event`, `transfers_out_event` | Visas: nettoköp och trolig prisändring i natt |
+| `element_type`, `team`, `web_name`, `first_name`, `second_name`, `code` | Position, lag, namn, tröja och koppling till Understat |
+
+### Lag (`bootstrap-static` → `teams`)
+
+| Fält | Används till |
+|---|---|
+| `strength_attack_home/away`, `strength_defence_home/away` | xP: utgångsläge för lagstyrkan (krymps mot det) |
+| `strength_overall_home/away` | xP: reserv när anfall- och försvarsvärdena är 0 (som den här säsongen) |
+| `name`, `short_name`, `code` | Namn och klubbmärke |
+
+### Omgångar (`bootstrap-static` → `events`)
+
+| Fält | Används till |
+|---|---|
+| `deadline_time`, `is_next`, `is_current`, `finished`, `data_checked` | Vilken omgång som planeras, och när data är färdig |
+| `most_captained` | Världens mallkapten (påverkar rivalernas troliga kaptener) |
+
+### Matcher (`fixtures`)
+
+| Fält | Används till |
+|---|---|
+| `team_h_score`, `team_a_score` | xP: lagstyrka (35 % mål, 65 % xG) |
+| `event`, `team_h`, `team_a`, `kickoff_time`, `finished` | Matchschema, blank- och dubbelomgångar, vila mellan matcher |
+| `team_h_difficulty`, `team_a_difficulty` | xP: reserv om lagstyrkan inte går att räkna |
+
+### Poäng per match (`event/{gw}/live`, de 10 senaste omgångarna)
+
+| Fält | Används till |
+|---|---|
+| `expected_goals`, `expected_assists`, `goals_scored`, `assists`, `bonus`, `saves`, `yellow_cards`, `red_cards`, `defensive_contribution`, `minutes` | xP: samma takter som ovan, viktade mot de senaste omgångarna |
+| `starts` | xP: startchans (senaste omgångarna väger mest) |
+| `minutes` | xP: minuter per start, andel starter med 60+ min, chans att hoppa in |
+| `expected_goals` (summerat per lag) | xP: lagens anfall och försvar |
+| `total_points` | Träffsäkerhet: utfall att jämföra prognoserna med |
+
+### Förra säsongen (`element-summary/{id}` → `history_past`)
+
+| Fält | Används till |
+|---|---|
+| `expected_goals`, `expected_assists`, `goals_scored`, `assists`, `bonus`, `saves`, `yellow_cards`, `defensive_contribution`, `minutes` | xP: utgångsläge för spelare med under 450 minuter i år |
+
+### Ditt lag
+
+| Källa och fält | Används till |
+|---|---|
+| `entry/{id}/history` → `current` (`event_transfers`, `event_transfers_cost`, `points`), `chips` | Fria byten, chips kvar, poäng per omgång |
+| `entry/{id}/transfers` → `element_in`, `element_out`, `element_in_cost`, `element_out_cost`, `event` | Inköpspriser (säljpris) och byten som redan är gjorda |
+| `entry/{id}/event/{gw}/picks` → `picks`, `active_chip`, `entry_history.bank` | Truppen och banken |
+| `entry/{id}` → `leagues.classic` | Dina ligor och din placering |
+
+### Ligan och rivalerna
+
+| Källa och fält | Används till |
+|---|---|
+| `leagues-classic/{id}/standings` → `entry`, `entry_name`, `player_name`, `total`, `rank` | Tabellen och ligasimuleringen |
+| Rivalernas `picks` → `element`, `is_captain`, `multiplier`, `active_chip` | Effektivt ägande (EO), hot och vapen, kaptensvanor de senaste 5 omgångarna |
+
+## FPL-Core-Insights
+
+| Fil och fält | Används till |
+|---|---|
+| `playermatchstats.csv` → `xg`, `penalties_scored`, `penalties_missed`, `minutes_played` | xP: straffar flyttas från tidigare skytt till nuvarande. Visas: npxG/90 |
+| `playermatchstats.csv` → `touches_opposition_box` | xP: justerar xG-utgångsläget för spelare med under 450 minuter. Visas: Box/90 |
+| `playermatchstats.csv` → `xgot` | Visas: xGOT/90 |
+| `playermatchstats.csv` → `goals_prevented` | Visas: målvakternas räddade mål över förväntat |
+| `matches.csv` → `home_xg_set_play`, `away_xg_set_play`, `finished` | Visas: fasta situationer per lag |
+| `fixtures.csv` (per omgång) → `kickoff_time`, `tournament`, `home_team`, `away_team` | Visas: cup- och Europamatcher högst 4 dagar före ligamatchen. Påverkar xP via kortare vila |
+| Europa-turneringarnas `playermatchstats.csv` → `minutes_played` | Visas: taggen "Europa i veckan" |
+
+## Understat
+
+| Fält | Används till |
+|---|---|
+| `xGChain`, `xGBuildup`, `time` | Visas: xGChain/90 och xGBuild/90 i Statistik |
+| `player_name`, `team_title` | Koppling till FPL-spelare |
+
+## Spelregler från FPL (inte statistik, men styr poängen)
+
+`bootstrap-static` → `game_config.scoring`: poängregler per position för: mål, assist, nolla, insläppta mål, räddningar, defensiva bidrag, bonus och kort.
+
+## Kalibrering (`tools/kalibrera.py`, vaastav/Fantasy-Premier-League)
+
+| Fält i `merged_gw.csv` | Används till |
+|---|---|
+| `expected_goals`, `expected_assists`, `minutes` | Formvikt och krympning för xG/xA-takten |
+| `starts`, `minutes` | Vikt för startchansen |
+| `expected_goals` (per lag och match), `was_home`, `fixture`, `opponent_team` | Vikt för lagstyrkan |
+| `total_points` | Spridningen i ligasimuleringen |
+| `element`, `position`, `team`, `GW` | Koppling och ordning |
+
+`xP` i den datan används inte: den sparas efter omgången och skulle läcka facit.
+
+## Hämtas men används inte i dag
+
+- FPL-Core-Insights `playermatchstats.csv`: `big_chances_missed`, `total_shots`, `saves`, `xgot_faced`, `defensive_contributions`
+- Understat: `xG`, `npxG`, `xA`, `shots`, `key_passes`, `games`
+- SquadPilot: allt (avstängt, repot saknar licens)
