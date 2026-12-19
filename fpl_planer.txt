@@ -24,7 +24,7 @@ import json, random, os, sys, math, html, re, time, itertools, urllib.request, u
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "4.1"
+VERSION = "4.1.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
 DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
@@ -850,7 +850,7 @@ def load_squadpilot(D):
     chipstatistik och EO i toppen. Allt är valfritt - saknas eller passar inte filerna används bara egen modell."""
     D.sp, D.sp_odds, D.sp_eo, D.sp_priors, D.sp_gen, D.sp_eo_gen = {}, {}, {}, {}, "", ""
     if os.environ.get("FPL_MOCK") or os.environ.get("FPL_NO_SP") or not getattr(D, "use_sp", False):
-        src_log("SquadPilot", "av", note="bara lokalt (saknar licens)" if CI else "avstängt i inställningarna")
+        src_log("SquadPilot", "av", note="saknar licens: används inte i GitHub Actions" if CI else "avstängt i inställningarna")
         return
     first = D.deadlines.get(1)
     season = f"{first.year}-{str(first.year + 1)[2:]}" if first else ""
@@ -5253,7 +5253,7 @@ SRC_ORDER = (("FPL API", "Spelare, matcher, ditt lag, ligan, poäng per omgång"
              ("StrikerAPI", "Egen xG och xA (de 100 bästa), valfri med gratisnyckel"),
              ("FPL Cat", "Andra modell: xP, minuter och startchans för 6 omgångar (visas bredvid, vägs inte in)"),
              ("vaastav", "Förra säsongens klubb och lagstyrka för nyförvärv (lagjustering av xG/xA)"),
-             ("SquadPilot", "Andra modell (bara lokalt)"))
+             ("SquadPilot", "Andra modell (saknar licens, används inte)"))
 SRC_TXT = {"ok": ("Hämtad", "t-ok"), "gammal": ("Gammal kopia", "t-warn"), "fel": ("Saknas", "t-bad"),
            "av": ("Avstängd", "t-mut"), "mock": ("Testdata", "t-mut"), None: ("Inte använd", "t-mut")}
 
@@ -6221,7 +6221,7 @@ def main():
     D.calib = calib
     D.use_sp = bool(cfg.get("squadpilot"))
     if D.use_sp and CI:      # SquadPilot saknar licens: deras siffror får aldrig hamna på den publika sidan
-        print("  ! SquadPilot används bara lokalt (a-Shell), inte i GitHub - avstängt för den här körningen")
+        print("  ! SquadPilot saknar licens och används inte i GitHub Actions - avstängt")
         D.use_sp = False
     D.use_us = bool(cfg.get("understat"))
     D.use_st = bool(cfg.get("striker"))

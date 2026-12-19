@@ -149,6 +149,18 @@ Per 90 räknas på källans egna minuter: FPL:s minuter för FPL-fält och Core-
 
 **Startchans per lag (4.1):** `TEAM_NORM = True`. Startchansen gånger tillgängligheten villkoras per lag och omgång så att varje lag startar exakt 1 målvakt och 10 utespelare (Poisson-binomial, `fixed_places`, metod från FPL Forecast). Spelare med 0 % tillgänglighet påverkas inte, men lämnar plats åt lagkamraterna. Tak 0,97. Godkänd i backtest: MSE −1,06 % på 2025-26.
 
+**Nyförvärv (4.1.1):** spelare vars `team_join_date` (FPL) ligger efter deadline i GW1. Startchansen räknas bara på klubbens matcher sedan omgången då han kunde spela (samma vägning med `START_RECENT_W`), krympt mot en förhandsbedömning som väger `NEW_K` = 3 matcher:
+
+- förra säsongen i PL (`history_past`, bara säsongen innan): starter + `NEW_SHRINK` (10) × nivån, delat med lagets matcher (en per omgång, 38) + 10. Nivån = snittet av startandel för spelare i samma position och prisklass (< £5,0, £5,0–7,4, £7,5–9,9, £10,0+) som varit i klubben hela säsongen
+- utan förra säsongen: `NEW_LOW` (0,5) × nivån från `NEW_LOW_COST` (£5,0), annars 0 (billigaste prisklassen är oftast unga spelare)
+- minuter per start från förra säsongen (45–90), annars 80
+- takt per 90 (xG, xA, mål, assist, bonus, räddningar, kort, defensiva bidrag, BPS) från förra säsongen om han spelade minst 450 min, gånger 0,85 och med dubbla låtsasminuter som andra med förra säsongen. Annars snittet för positionen och prisklassen (spelare med minst 450 min)
+- lagjustering av xG, xA, mål och assist: (nya lagets anfallsstyrka / gamla lagets)^`NEW_TEAM_EXP` (0,5), begränsad till 0,67–1,5. Förra säsongen: mål per match mot ligasnittet ur vaastav (uppflyttat lag: årets styrka). Byte inom PL under säsongen: årets lagstyrka
+- osäkerheten (`n90`): förhandsdatan räknas bara till `NEW_N90` (0,5), så golv och tak blir bredare
+- märks "Ny" och "Nyförvärv / lite underlag" på sidan så länge han har under 450 minuter i nya klubben
+
+`NEW_K`, `NEW_LOW`, `NEW_SHRINK`, `NEW_TEAM_EXP` och `NEW_N90` är antaganden. `NEW_LOW_COST` valdes på träningssäsongerna. Backtest (BACKTEST.md del 6): valideringsfelet 2025-26 −0,13 %, nyförvärv −1,4 %.
+
 **FPL Cat (4.1):** en andra modells xP visas bredvid egen xP och vägs inte in. Den kan bara vägas in om backtesten visar minst 0,5 % lägre fel på valideringssäsongen.
 
 StrikerAPI (`st_xg`, `st_xa`, valfri) finns bara i fönstret **säsong**, per 90 på StrikerAPI:s egna minuter, och bara för de 100 bästa per fält.

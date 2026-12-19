@@ -23,7 +23,7 @@ Granskad 2026-12-19 mot riktig data (GW17 nästa, GW16 pågår). Inget i koden �
 
 ## Status i 4.1
 
-Alla fel F1–F10 är rättade, och F11 hittades och rättades under arbetet. Se [ANDRINGAR.md](ANDRINGAR.md) och `tests/test_korrekthet.py`. M1–M7 står kvar som begränsningar, utom M5 (backtesten mäter fortfarande bara xP, men nu med FPL:s läge före deadline) och M6 (FDR används inte i modellen).
+Alla fel F1–F10 är rättade, och F11 hittades och rättades under arbetet. Se [ANDRINGAR.md](ANDRINGAR.md) och `tests/test_korrekthet.py`. M1 är åtgärdad i 4.1.1 (nyförvärv, se ANDRINGAR.md). M2–M7 står kvar som begränsningar, utom M5 (backtesten mäter fortfarande bara xP, men nu med FPL:s läge före deadline) och M6 (FDR används inte i modellen).
 
 ## Fel (räknas fel idag eller kan göra det)
 
