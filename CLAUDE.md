@@ -1,7 +1,7 @@
 # Regler för det här repot
 
 Privat FPL-planerare för ett lag (lag-ID i `fpl_installningar.json`). Huvudligan är **ÅsaFPL**.
-Svara användaren på svenska. Läs README.md (översikt), STATISTIK.md (alla fält och vikter), ANDRINGAR.md (historik) och BACKTEST.md innan du ändrar modellen.
+Svara användaren på svenska. Läs HANDOVER.md (läget och det som är öppet), README.md (översikt), STATISTIK.md (alla fält och vikter), ANDRINGAR.md (historik) och BACKTEST.md innan du ändrar modellen.
 
 ## Git
 - Skriv aldrig modellnamnet i commit-meddelanden, PR-texter eller filer som pushas.

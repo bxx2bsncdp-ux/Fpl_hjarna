@@ -179,3 +179,4 @@ Etiketterna Säker, Tak, Säker + tak och Chansning skiljer säkra spelare från
 | `data/processed/` | Kalibrering, backtest, prognoser, nollkontroll |
 | `README.md`, `STATISTIK.md`, `BACKTEST.md`, `ANDRINGAR.md`, `TESTRESULTAT.md` | Dokumentation |
 | `CLAUDE.md` | Regler som en ny Claude-chatt läser automatiskt |
+| `HANDOVER.md` | Läget och det som är öppet, för en ny chatt |
