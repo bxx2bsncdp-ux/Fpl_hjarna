@@ -4029,12 +4029,29 @@ b,.num,.tbl td.r{font-variant-numeric:tabular-nums}
 [data-enter]{animation:enter .36s cubic-bezier(.2,.7,.2,1) both}
 .now[data-enter]{animation-delay:.08s}.big3[data-enter]{animation-delay:.08s}
 @keyframes enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.top{background:linear-gradient(170deg,#12161a 0%,var(--bg) 70%);border-bottom:1px solid var(--line2);
-padding:calc(env(safe-area-inset-top) + 14px) 16px 14px}
-.top-in{max-width:612px;margin:0 auto}
+.top{position:relative;overflow:hidden;background:linear-gradient(180deg,#101418 0%,var(--bg) 78%);border-bottom:1px solid var(--line2);
+padding:calc(env(safe-area-inset-top) + 24px) 16px 16px}
+.top-in{max-width:612px;margin:0 auto;position:relative;z-index:1}
+/* Strålkastare: två ljuskäglor från de övre hörnen och två master av lampor. Tänds en gång vid start. */
+.flood{position:absolute;inset:0;pointer-events:none}
+.cone{position:absolute;inset:0;-webkit-mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.55) 45%,transparent 92%);mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.55) 45%,transparent 92%)}
+.cone.l{background:conic-gradient(from 118deg at 4% 0,transparent 0deg,rgba(255,236,190,.24) 9deg,rgba(255,236,190,.09) 24deg,transparent 38deg)}
+.cone.r{background:conic-gradient(from 204deg at 96% 0,transparent 0deg,rgba(255,236,190,.09) 14deg,rgba(255,236,190,.24) 29deg,transparent 38deg)}
+.mast{position:absolute;top:calc(env(safe-area-inset-top) + 4px);width:21px;height:11px;background:radial-gradient(circle,#fff3cf 1.1px,transparent 1.7px) 0 0/5px 5px;
+filter:drop-shadow(0 0 3px rgba(255,214,120,.9))}
+.mast.l{left:4px}.mast.r{right:4px}
+.js .cone,.js .mast{animation:floodon 1.6s steps(1,end) both}.js .cone.r,.js .mast.r{animation-delay:.12s}
+@keyframes floodon{0%{opacity:0}12%{opacity:.7}18%{opacity:.1}30%{opacity:.9}36%{opacity:.25}52%{opacity:1}58%{opacity:.5}70%,100%{opacity:1}}
 .top .k{font:600 13px/1 var(--disp);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
-.top h1{margin:6px 0 0;font-size:var(--t-xl);font-weight:800;letter-spacing:.01em;line-height:1;text-transform:uppercase;overflow-wrap:anywhere}
-.toprow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.top h1{margin:6px 0 0;font-size:44px;font-weight:900;letter-spacing:.01em;line-height:.95;text-transform:uppercase;overflow-wrap:anywhere;text-shadow:0 2px 18px rgba(0,0,0,.6)}
+.toprow{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;justify-content:space-between;margin-top:12px}
+/* Matchklocka: deadline i LED-siffror, kolon som blinkar */
+.clock{display:flex;flex-direction:column;gap:3px}.clock>span{font-size:var(--t-s);color:var(--muted)}
+.clock .cd{font:900 32px/1 var(--dig);color:var(--flood);text-shadow:var(--glow-y);letter-spacing:.03em;white-space:nowrap}
+.clock .cd small{font-size:.55em;margin-left:2px}
+.clock .col{font-style:normal;animation:colon 1s steps(1,end) infinite}
+@keyframes colon{50%{opacity:.15}}
+.clock.crit .cd{color:var(--neg);text-shadow:var(--glow-r)}
 .dl{display:inline-flex;gap:7px;align-items:center;background:rgba(255,255,255,.05);border:1px solid var(--line);padding:6px 11px;border-radius:8px;font-size:13px;font-weight:600}
 .dl:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
 .dl b{color:var(--acc)}.dl.soon b{color:var(--flood)}.dl.soon:before{background:var(--flood);box-shadow:0 0 10px var(--flood)}
@@ -4073,13 +4090,34 @@ h3 small{font:500 var(--t-s) var(--body);color:var(--muted);text-transform:none;
 @keyframes nudge{0%,70%,100%{transform:none;opacity:.6}80%{transform:translateX(5px);opacity:1}}
 .tr.done{opacity:.7}
 .mini{width:26px;height:26px;flex:none;background-size:contain;background-repeat:no-repeat;background-position:center}
+/* Bytesskylt: UT i rött, IN i grönt */
+.board{display:grid;gap:5px;margin:8px 0 6px}
+.brow{display:grid;grid-template-columns:40px 1fr auto;gap:10px;align-items:center;min-height:56px;padding:6px 12px 6px 8px}
+.brow .bl{font:900 15px/1 var(--dig);text-align:center;letter-spacing:.04em}
+.brow.r .bl{color:var(--neg);text-shadow:var(--glow-r)}.brow.g .bl{color:var(--acc);text-shadow:var(--glow-g)}
+.brow .bn{min-width:0;font:800 21px/1.05 var(--disp);text-transform:uppercase;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brow .bn small{display:flex;align-items:center;font:500 12.5px/1.3 var(--body);color:var(--muted);text-transform:none;letter-spacing:0;margin-top:3px}
+.brow .bx{text-align:right}.brow .bx b{display:block;font:900 22px/1 var(--dig)}.brow .bx small{font-size:11.5px;color:var(--muted)}
+.gainrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:6px;margin:8px 0 4px}
+.gainrow>div{padding:8px 10px;text-align:center}.gainrow b{display:block;font:900 24px/1.1 var(--dig)}.gainrow span{font-size:var(--t-s);color:var(--muted)}
+.gainrow b.mutd{color:var(--muted);text-shadow:none}
+/* Chips som rutor med färgad överkant */
+.ctiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.ctile{background:var(--surface);border:1px solid var(--line2);border-top:4px solid var(--line2);border-radius:10px;padding:10px 12px;min-height:76px}
+.ctile b{display:block;font:800 18px/1.1 var(--disp);text-transform:uppercase;letter-spacing:.03em}.ctile span{display:block;font-size:var(--t-s);color:var(--muted);margin-top:2px}
+.ctile i{display:block;font:900 20px/1.1 var(--dig);font-style:normal;color:var(--acc);text-shadow:var(--glow-g);margin-top:4px}.ctile i small{font:500 12px var(--body);color:var(--muted);text-shadow:none}
+.ctile.wc{border-top-color:#ff8a3d}.ctile.fh{border-top-color:#4cc3ff}.ctile.bb{border-top-color:var(--acc)}.ctile.tc{border-top-color:var(--flood)}
+/* Läkarrummet: chansen att spela i LED */
+.odds{display:inline-block;padding:4px 9px;min-width:62px;text-align:center}.odds b{font:900 20px/1.1 var(--dig)}
 .hit{display:inline-block;background:rgba(255,93,93,.14);color:var(--neg);font:800 15px/1 var(--disp);text-transform:uppercase;letter-spacing:.04em;border-radius:6px;padding:6px 10px;margin-top:4px}
 .when{font-size:var(--t-s);color:var(--muted);margin:2px 2px 2px}
 .why{background:transparent;border:0;margin:0}.why summary{min-height:44px;padding:4px 2px;font:700 14px var(--disp);letter-spacing:.06em;text-transform:uppercase;color:var(--acc)}
 .why summary:after{font-size:18px}
 .why ul{margin:0;padding:0 2px 8px 18px;font-size:13.5px}.why li{margin:3px 0}
 .capcard .arms{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.capcard .arms>div{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0;position:relative}
+.capcard .arms>div{background:radial-gradient(circle,rgba(255,178,46,.08) 1px,transparent 1.3px) 0 0/5px 5px,#07090b;border:1px solid var(--line2);border-radius:10px;padding:10px 12px 12px;min-width:0;position:relative;box-shadow:inset 0 0 18px rgba(0,0,0,.7)}
+.capcard .arms>div.c{border-color:rgba(255,178,46,.45)}
+.capcard .arms .v i{color:var(--chalk);text-shadow:0 0 8px rgba(244,241,230,.35)}
 .capcard .arms b{display:block;font-size:17px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .capcard .arms i{font-style:normal;font-size:26px;color:var(--flood);text-shadow:var(--glow-y);position:absolute;right:12px;top:6px}
 .capcard .arms small{display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -4270,7 +4308,7 @@ padding:16px 14px calc(18px + env(safe-area-inset-bottom));animation:sheet .24s 
 .chart text{fill:var(--muted);font-size:10px;text-anchor:middle;font-family:var(--body)}.chart .v{fill:var(--chalk)}
 .chart .yl{text-anchor:end}.chart .wh{stroke:var(--flood);stroke-width:2}.chart .sep{stroke:var(--muted);stroke-dasharray:3 3}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before,*:after{animation:none !important;transition:none !important}.js .bar i{width:var(--w,0)}}
-@media (max-width:360px){.top h1{font-size:26px}.kpi b,.big3 b{font-size:19px}.gw{flex-basis:92%}.p .n{font-size:11px}.lt>summary,.lt-h{grid-template-columns:26px 1fr 46px 64px}}
+@media (max-width:360px){.top h1{font-size:36px}.clock .cd{font-size:27px}.brow .bn{font-size:18px}.kpi b,.big3 b{font-size:19px}.gw{flex-basis:92%}.p .n{font-size:11px}.lt>summary,.lt-h{grid-template-columns:26px 1fr 46px 64px}}
 @media (min-width:900px){main{max-width:720px}.top-in{max-width:692px}.tabbar{left:50%;right:auto;width:720px;transform:translateX(-50%);border:1px solid var(--line);border-bottom:0;border-radius:14px 14px 0 0}}
 """
 
@@ -4306,8 +4344,8 @@ function tick(){
  var dl=d.querySelector('[data-dl]'),c=d.querySelector('[data-cd]');
  if(dl&&c){var s=(Date.parse(dl.getAttribute('data-dl'))-Date.now())/1000;
   dl.classList.toggle('soon',s>0&&s<86400);dl.classList.toggle('crit',s>0&&s<7200);
-  if(s<=0)c.textContent='passerad';else{var dd=Math.floor(s/86400),hh=Math.floor(s%86400/3600),mm=Math.floor(s%3600/60);
-  c.textContent='om '+(dd?dd+' d '+hh+' h':hh+' h '+mm+' min');}}
+  if(s<=0)c.textContent='PASSERAD';else{var dd=Math.floor(s/86400),hh=Math.floor(s%86400/3600),mm=Math.floor(s%3600/60),z=function(n){return(n<10?'0':'')+n;};
+  c.innerHTML=(dd?dd+'<small>D</small> ':'')+z(hh)+'<i class="col">:</i>'+z(mm);}}
 }
 
 /* ------------------------------------------------------------------ data och hjälp */
@@ -4797,6 +4835,28 @@ def pitch(D, xi, bench, cap, vice, xp, em=None):
     rows += '<div class="benchrow">' + out
     rows += "</div>"
     return f'<div class="pitch">{rows}</div>'
+
+
+def transfer_board(D, o, i, sell):
+    """Veckans byte som bytesskylt: en rad UT (röd LED) och en rad IN (grön LED) med lag, pris och xP för perioden."""
+    def line(k, cls, pid, price):
+        return (f'<div class="brow led {cls}"><span class="bl">{k}</span><div class="bn">{esc(pname(D, pid))}'
+                f'<small>{badge(D, CLUB[pid]) if k == "IN" else ""}{esc(tshort(D, pid))} · {money(price)}m</small></div>'
+                f'<div class="bx"><b>{D.xp_h[pid]:.1f}</b><small>xP</small></div></div>')
+    return (f'<div class="board" aria-label="Byte: {esc(pname(D, o))} ut, {esc(pname(D, i))} in">'
+            + line("UT", "r", o, sell.get(o, D.cost[o])) + line("IN", "g", i, D.cost[i]) + '</div>')
+
+
+def clock_html(sec):
+    """Matchklockan i toppen: dagar och timmar:minuter till deadline (JavaScript räknar ner den)."""
+    if sec <= 0:
+        return "PASSERAD"
+    d_, h_, m_ = int(sec // 86400), int(sec % 86400 // 3600), int(sec % 3600 // 60)
+    return (f'{d_}<small>D</small> ' if d_ else "") + f'{h_:02d}<i class="col">:</i>{m_:02d}'
+
+
+FLOODLIGHTS = ('<div class="flood" aria-hidden="true"><i class="cone l"></i><i class="cone r"></i>'
+               '<i class="mast l"></i><i class="mast r"></i></div>')
 
 
 def transfer_row(D, o, i, sell, done=False, gain=None):
@@ -5573,15 +5633,13 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     left = ""
     if dlt:
         sec = (dlt - datetime.now(timezone.utc)).total_seconds()
-        if sec > 0:
-            d_, h_ = int(sec // 86400), int(sec % 86400 // 3600)
-            left = f' · <b data-cd>om {f"{d_} d " if d_ else ""}{h_} h{"" if d_ else f" {int(sec % 3600 // 60)} min"}</b>'
+        left = f'<b class="cd" data-cd>{clock_html(sec)}</b>'
     name = e.get("name", "Mitt lag")
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     upd = (f'<a class="btn upd" href="https://github.com/{esc(repo)}/actions/workflows/fpl.yml">Uppdatera nu</a>'
            if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) else "")
-    top = (f'<header class="top" data-enter><div class="top-in"><div class="k">GW{gw0} · {esc(style_name)}</div>'
-           f'<h1>{esc(name)}</h1><div class="toprow"><div class="dl" data-dl="{esc(D.deadline)}">Deadline {esc(dl)}{left}</div>{upd}</div>'
+    top = (f'<header class="top">{FLOODLIGHTS}<div class="top-in"><div class="k">GW{gw0} · {esc(style_name)}</div>'
+           f'<h1>{esc(name)}</h1><div class="toprow"><div class="clock" data-dl="{esc(D.deadline)}"><span>Deadline · {esc(dl)}</span>{left}</div>{upd}</div>'
            f'<div class="kpis">' + "".join(f'<div class="kpi"><b>{v}</b><span>{esc(l)}</span></div>' for v, l in kpis)
            + "</div></div></header>")
 
@@ -5613,14 +5671,16 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         nowh += f'<div class="big">{n} byte{"n" if n > 1 else ""}</div>'
         for o, i in now["moves"]:
             lbl, txt, cls = transfer_timing(D, o, i)
-            nowh += transfer_row(D, o, i, D.sell)
+            nowh += transfer_board(D, o, i, D.sell)
             nowh += f'<div class="when"><span class="tag {cls}">{esc(lbl)}</span> {esc(txt)}</div>'
             nowh += why_box(explain_move(D, plan, o, i))
-        if now["hits"]:
-            net = now["gain"] - HIT_COST * now["hits"]
-            nowh += f'<div class="hit">−{HIT_COST * now["hits"]}, netto {"+" if net >= 0 else "−"}{nfmt(abs(net))} xP</div>'
+        cells = ""
         if not now["chip"]:
-            nowh += f'<div class="s" style="margin-top:6px">Beräknad vinst över {nh} omgångar: <b>{now["gain"]:+.1f} xP</b></div>'
+            cells += f'<div class="led g"><b>{now["gain"]:+.1f}</b><span>xP-vinst GW{D.gws[0]}–{D.gws[-1]}</span></div>'
+        net = now["gain"] - HIT_COST * now["hits"]
+        cells += (f'<div class="led{" r" if now["hits"] else ""}"><b{"" if now["hits"] else " class=mutd"}>{"−" + str(HIT_COST * now["hits"]) if now["hits"] else "0"}</b>'
+                  f'<span>minuspoäng{f", netto {net:+.1f} xP" if now["hits"] else ""}</span></div>')
+        nowh += f'<div class="gainrow">{cells}</div>'
     for t in price_notes(D, plan):
         nowh += f'<div class="wl">{t}</div>'
     if not now["moves"] and not now["chip"]:
@@ -5720,9 +5780,9 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         det = D.detail.get(i, {})
         return det.get("_avail", 1.0) * (1 - math.exp(-det.get("_xg", 0)))
     capc = (f'<div class="card capcard"><div class="arms">'
-            f'<div><span class="arm">C</span><b>{esc(pname(D, now["cap"]))}</b><i class="num" data-count="{now["cap_pts"]:.1f}">{now["cap_pts"]:.1f}</i>'
+            f'<div class="c"><span class="arm">C</span><b>{esc(pname(D, now["cap"]))}</b><i class="num" data-count="{now["cap_pts"]:.1f}">{now["cap_pts"]:.1f}</i>'
             f'<small>xP · {esc(fx_inline(D, D.club[now["cap"]], gw0))}</small>{span_txt(D, now["cap"], gw0)}</div>'
-            f'<div><span class="arm v">V</span><b>{esc(pname(D, now["vice"]))}</b><i class="num">{xp0[now["vice"]]:.1f}</i>'
+            f'<div class="v"><span class="arm v">V</span><b>{esc(pname(D, now["vice"]))}</b><i class="num">{xp0[now["vice"]]:.1f}</i>'
             f'<small>xP · {esc(fx_inline(D, D.club[now["vice"]], gw0))}</small>{span_txt(D, now["vice"], gw0)}</div></div>')
     capc += why_box(explain_captain(D, plan, now["cap"], now["vice"]))
     nxt3 = [i for i in sorted(now["xi"], key=lambda i: -xp0[i]) if i not in (now["cap"], now["vice"])][:3]
@@ -5882,9 +5942,10 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
     if soon_c:
         items = ""
         for c in soon_c:
-            when = f'GW{c["gw"]} · +{c["value"]:.1f} xP' if c["gw"] else f'går ut efter GW{c["stop"]}'
-            items += f'<div class="it"><div>{chip_badge(c["chip"])}</div><div class="r"><b>{esc(when)}</b></div></div>'
-        chip_soon = f'<h2>Chip</h2><div class="card list">{items}</div>'
+            when = f'GW{c["gw"]}' if c["gw"] else f'går ut efter GW{c["stop"]}'
+            val = f'<i>+{c["value"]:.1f}<small> xP</small></i>' if c["gw"] else ""
+            items += f'<div class="ctile {CHIP_CLS[c["chip"]]}"><b>{CHIP_NAME[c["chip"]]}</b><span>{esc(when)}</span>{val}</div>'
+        chip_soon = f'<h2>Chip</h2><div class="ctiles">{items}</div>'
 
     # ---------------------------------------------------------------- matcher
     grid = "<div></div>" + "".join(f'<div class="hd">{g}</div>' for g in D.gws) + '<div class="hd">Σ</div>'
@@ -6100,9 +6161,11 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
         why = esc(p.get("news") or "") or ("startar sällan" if q >= 0.3 else "")
         if yr:
             why += (" · " if why else "") + f"{yr['yc']} gula kort, avstängning vid ett till"
+        play = 1 - q
+        lvl = "g" if play >= 0.75 else "" if play >= 0.5 else "r"
         inj += (f'<div class="it"><div>{player_cell(D, i)}<span class="s mut" style="display:block">{why}</span></div>'
-                f'<div class="r"><b>{pct(q)}</b><div class="s mut">spelar ej</div></div></div>')
-    inj_html = (f'<h2>Skador och varningar <small>ditt lag GW{gw0}</small></h2>'
+                f'<div class="r"><div class="odds led {lvl}"><b>{pct(play)}</b></div><div class="s mut">chans att spela</div></div></div>')
+    inj_html = (f'<h2>Läkarrummet <small>skador och avstängningar · GW{gw0}</small></h2>'
                 + (f'<div class="card list">{inj}</div>' if inj else '<div class="card mut">Inga skador eller avstängningar i laget.</div>'))
     tab_ov = (f'<section class="tab" id="ov" aria-label="Översikt">{src_warn}{nowh}{chalk}{cap_html}{chip_soon}{inj_html}</section>')
 
