@@ -8,7 +8,7 @@ import tempfile
 import types
 import unittest
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("fpl_planer_k", os.path.join(HERE, "..", "fpl_planer.py"))

@@ -426,7 +426,7 @@ class SourceStatus(unittest.TestCase):
         self.assertNotIn("</script><b>", s[:-len("</script>")])
 
 
-@unittest.skipUnless(__import__("shutil").which("node"), "node saknas")
+@unittest.skipUnless(__import__("shutil").which("node") or os.environ.get("CI"), "node saknas")   # i CI: fel, inte överhoppat
 class JsMatchesPython(unittest.TestCase):
     """Sidans JavaScript (Transfers-verktyget) räknar laget med samma regler som Python: bästa elvan,
     automatiska byten och kapten med vicekapten. Körs bara om node finns."""
