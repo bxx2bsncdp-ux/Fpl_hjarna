@@ -4,16 +4,16 @@ Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara an
 
 ## Läget
 
-- **FPL-planeraren 4.1 är klar** på grenen `claude/fpl-4.1` (inte sammanslagen med `main`). Vad som ändrats står i ANDRINGAR.md ("Ändringar i 4.1"), testerna i TESTRESULTAT.md, källorna och FPL Forecast-analysen i KALLOR.md, granskningen i GRANSKNING_4.1.md.
-- **Repo:** `bxx2bsncdp-ux/Fpl_hjarna` (publikt). `main` har 4.0 och bygger sidan.
+- **FPL-planeraren 4.1 ligger på `main`** och bygger sidan. En ny genomgång startas med GRANSKA_IGEN.md. Vad som ändrats står i ANDRINGAR.md ("Ändringar i 4.1"), testerna i TESTRESULTAT.md, källorna och FPL Forecast-analysen i KALLOR.md, granskningen i GRANSKNING_4.1.md.
+- **Repo:** `bxx2bsncdp-ux/Fpl_hjarna` (publikt).
 - **Sida:** https://bxx2bsncdp-ux.github.io/Fpl_hjarna/ (byggs av `fpl.yml` fyra gånger per dygn från `main`).
 - **Användaren:** lag-ID står i `fpl_installningar.json`. Huvudliga **ÅsaFPL** (626946). Andra ligor: BaraBen (171609) och HedinJudas (597948).
 - **Användaren kör** på iPhone i a-Shell och läser sidan i Safari.
 
 ## Öppet
 
-1. **Slå ihop `claude/fpl-4.1` med `main`** när användaren har godkänt 4.1. Först då syns 4.1 på sidan.
-2. **Hemligheter i GitHub** som användaren själv lägger in: `FPLCAT_API_KEY` (FPL Cat) och `STRIKER_API_KEY` (StrikerAPI). Utan dem används FPL Cats gratisversion (1 omgång) och StrikerAPI hoppas över. Lokalt ligger FPL Cat-nyckeln i `.env.local` (ignoreras av git).
+1. **4.1 är sammanslagen med `main`** (c5d975f).
+2. **Hemligheterna `FPLCAT_API_KEY` och `STRIKER_API_KEY`** ligger som Repository secrets (inte i en miljö) och når fram: FPL Cat ger 6 omgångar, StrikerAPI drar 10 krediter per spelad omgång. Lokalt ligger nycklarna i `.env.local` och `.striker_nyckel` (ignoreras av git). Miljön `github-pages` används för publiceringen och får inte tas bort.
 3. **FPL Cat:s villkor:** sidan är publik, så "Projections: FPL Cat model" med en vanlig länk till fplcat.com måste stå där siffrorna visas (källtabellen, spelardetaljen, Analys, sidfoten). Ber användaren om att ta bort den: påminn först om att det är ett villkor.
 4. **FPL Cat i xP:** på GW6–10 2026-27 hade FPL Cat lägre fel än vår modell (MSE 5,73 mot 5,86). En blandning kan inte prövas enligt regeln förrän det finns FPL Cat-data för en valideringssäsong. Följ upp med `/record` och de sparade prognoserna (`fplcat` i `xp_gw*.json`).
 5. **Märkningen `v4.0`** fanns inte på GitHub senast. Kontrollera med `git ls-remote --tags origin`.
@@ -29,7 +29,7 @@ Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara an
 - **vaastav-säsongerna** för kalibrering och backtest hämtas till `data/raw/vaastav/` från raw.githubusercontent.com.
 - **Testa sidan** med Playwright, som finns förinstallerad, i 390 och 320 px. Kontrollera sidledsspill, JavaScript-fel och att knappar är minst 44 px.
 
-## Karta över koden (`fpl_planer.py`, cirka 5 450 rader)
+## Karta över koden (`fpl_planer.py`, cirka 6 150 rader)
 
 | Del | Funktion |
 |---|---|
@@ -44,7 +44,7 @@ Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara an
 
 ## Kommandon
 
-    python3 -m unittest discover -s tests          # 48 tester, även med python3.9
+    python3 -m unittest discover -s tests          # 89 tester, även med python3.9
     python3 fpl_planer.py snabb                    # hel körning (hämtar data)
     FPL_MOCK=data/raw python3 fpl_planer.py snabb  # mot sparade API-svar
     python3 tools/kalibrera.py                     # kalibrering
