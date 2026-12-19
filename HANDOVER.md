@@ -4,7 +4,7 @@ Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara an
 
 ## Läget
 
-- **FPL-planeraren 4.1 ligger på `main`** och bygger sidan. En ny genomgång startas med GRANSKA_IGEN.md. Vad som ändrats står i ANDRINGAR.md ("Ändringar i 4.1"), testerna i TESTRESULTAT.md, källorna och FPL Forecast-analysen i KALLOR.md, granskningen i GRANSKNING_4.1.md.
+- **FPL-planeraren 4.1 ligger på `main`** och bygger sidan. Vad som ändrats står i ANDRINGAR.md ("Ändringar i 4.1"), testerna i TESTRESULTAT.md, källorna och FPL Forecast-analysen i KALLOR.md, granskningen i GRANSKNING_4.1.md.
 - **Repo:** `bxx2bsncdp-ux/Fpl_hjarna` (publikt).
 - **Sida:** https://bxx2bsncdp-ux.github.io/Fpl_hjarna/ (byggs av `fpl.yml` fyra gånger per dygn från `main`).
 - **Användaren:** lag-ID står i `fpl_installningar.json`. Huvudliga **ÅsaFPL** (626946). Andra ligor: BaraBen (171609) och HedinJudas (597948).
