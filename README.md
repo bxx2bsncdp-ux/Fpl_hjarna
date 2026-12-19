@@ -178,3 +178,4 @@ Etiketterna Säker, Tak, Säker + tak och Chansning skiljer säkra spelare från
 | `.github/workflows/` | `fpl.yml`, `backtest.yml`, `kalibrera.yml` |
 | `data/processed/` | Kalibrering, backtest, prognoser, nollkontroll |
 | `README.md`, `STATISTIK.md`, `BACKTEST.md`, `ANDRINGAR.md`, `TESTRESULTAT.md` | Dokumentation |
+| `CLAUDE.md` | Regler som en ny Claude-chatt läser automatiskt |
