@@ -61,9 +61,9 @@
    "matcher": 16,
    "faktiska": 6,
    "modell_lag": 3.9,
-   "modell_mv": 3.6,
+   "modell_mv": 3.7,
    "mv": "Kelleher",
-   "skillnad": -2.4
+   "skillnad": -2.3
   },
   {
    "lag": "LIV",
