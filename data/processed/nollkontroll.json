@@ -61,18 +61,18 @@
    "matcher": 16,
    "faktiska": 6,
    "modell_lag": 3.9,
-   "modell_mv": 3.7,
+   "modell_mv": 3.6,
    "mv": "Kelleher",
-   "skillnad": -2.3
+   "skillnad": -2.4
   },
   {
    "lag": "LIV",
    "matcher": 16,
    "faktiska": 7,
    "modell_lag": 5.2,
-   "modell_mv": 5.0,
+   "modell_mv": 5.1,
    "mv": "A.Becker",
-   "skillnad": -2.0
+   "skillnad": -1.9
   },
   {
    "lag": "SUN",
