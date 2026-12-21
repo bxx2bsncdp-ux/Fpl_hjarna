@@ -16,9 +16,9 @@
    "matcher": 16,
    "faktiska": 7,
    "modell_lag": 3.7,
-   "modell_mv": 3.3,
+   "modell_mv": 3.2,
    "mv": "Leno",
-   "skillnad": -3.7
+   "skillnad": -3.8
   },
   {
    "lag": "BOU",
@@ -66,6 +66,15 @@
    "skillnad": 2.4
   },
   {
+   "lag": "ARS",
+   "matcher": 16,
+   "faktiska": 7,
+   "modell_lag": 5.1,
+   "modell_mv": 4.8,
+   "mv": "Raya",
+   "skillnad": -2.2
+  },
+  {
    "lag": "NFO",
    "matcher": 16,
    "faktiska": 2,
@@ -73,15 +82,6 @@
    "modell_mv": 4.2,
    "mv": "Sels",
    "skillnad": 2.2
-  },
-  {
-   "lag": "ARS",
-   "matcher": 16,
-   "faktiska": 7,
-   "modell_lag": 5.2,
-   "modell_mv": 5.0,
-   "mv": "Raya",
-   "skillnad": -2.0
   },
   {
    "lag": "LIV",
@@ -96,7 +96,7 @@
    "lag": "MUN",
    "matcher": 16,
    "faktiska": 1,
-   "modell_lag": 2.3,
+   "modell_lag": 2.2,
    "modell_mv": 2.6,
    "mv": "Lammens",
    "skillnad": 1.6
