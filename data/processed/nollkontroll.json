@@ -6,7 +6,7 @@
    "lag": "BHA",
    "matcher": 16,
    "faktiska": 11,
-   "modell_lag": 5.8,
+   "modell_lag": 5.9,
    "modell_mv": 5.4,
    "mv": "Verbruggen",
    "skillnad": -5.6
@@ -16,9 +16,9 @@
    "matcher": 16,
    "faktiska": 7,
    "modell_lag": 3.7,
-   "modell_mv": 3.2,
+   "modell_mv": 3.3,
    "mv": "Leno",
-   "skillnad": -3.8
+   "skillnad": -3.7
   },
   {
    "lag": "BOU",
@@ -66,6 +66,15 @@
    "skillnad": 2.4
   },
   {
+   "lag": "NFO",
+   "matcher": 16,
+   "faktiska": 2,
+   "modell_lag": 4.2,
+   "modell_mv": 4.3,
+   "mv": "Sels",
+   "skillnad": 2.3
+  },
+  {
    "lag": "ARS",
    "matcher": 16,
    "faktiska": 7,
@@ -75,28 +84,19 @@
    "skillnad": -2.2
   },
   {
-   "lag": "NFO",
-   "matcher": 16,
-   "faktiska": 2,
-   "modell_lag": 4.2,
-   "modell_mv": 4.2,
-   "mv": "Sels",
-   "skillnad": 2.2
-  },
-  {
    "lag": "LIV",
    "matcher": 16,
    "faktiska": 7,
    "modell_lag": 5.2,
-   "modell_mv": 5.0,
+   "modell_mv": 5.1,
    "mv": "A.Becker",
-   "skillnad": -2.0
+   "skillnad": -1.9
   },
   {
    "lag": "MUN",
    "matcher": 16,
    "faktiska": 1,
-   "modell_lag": 2.2,
+   "modell_lag": 2.3,
    "modell_mv": 2.6,
    "mv": "Lammens",
    "skillnad": 1.6
@@ -111,13 +111,13 @@
    "skillnad": -1.3
   },
   {
-   "lag": "MCI",
+   "lag": "AVL",
    "matcher": 16,
    "faktiska": 6,
-   "modell_lag": 5.1,
-   "modell_mv": 5.2,
-   "mv": "Donnarumma",
-   "skillnad": -0.8
+   "modell_lag": 4.5,
+   "modell_mv": 4.9,
+   "mv": "Suzuki",
+   "skillnad": -1.1
   },
   {
    "lag": "EVE",
@@ -129,13 +129,13 @@
    "skillnad": -0.7
   },
   {
-   "lag": "AVL",
-   "matcher": 15,
-   "faktiska": 5,
-   "modell_lag": 4.1,
-   "modell_mv": 4.5,
-   "mv": "Suzuki",
-   "skillnad": -0.5
+   "lag": "MCI",
+   "matcher": 16,
+   "faktiska": 6,
+   "modell_lag": 5.1,
+   "modell_mv": 5.3,
+   "mv": "Donnarumma",
+   "skillnad": -0.7
   },
   {
    "lag": "CRY",
@@ -157,12 +157,12 @@
   },
   {
    "lag": "CHE",
-   "matcher": 15,
+   "matcher": 16,
    "faktiska": 3,
-   "modell_lag": 3.3,
-   "modell_mv": 3.2,
+   "modell_lag": 3.5,
+   "modell_mv": 3.4,
    "mv": "Martinez",
-   "skillnad": 0.2
+   "skillnad": 0.4
   },
   {
    "lag": "COV",
