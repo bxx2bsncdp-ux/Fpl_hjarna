@@ -115,9 +115,9 @@
    "matcher": 16,
    "faktiska": 6,
    "modell_lag": 4.5,
-   "modell_mv": 4.9,
+   "modell_mv": 4.8,
    "mv": "Suzuki",
-   "skillnad": -1.1
+   "skillnad": -1.2
   },
   {
    "lag": "EVE",
