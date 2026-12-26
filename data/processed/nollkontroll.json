@@ -1,69 +1,60 @@
 {
- "gw": 16,
+ "gw": 17,
  "obs": "Matcherna är redan spelade och ingår i lagens styrka: en kontroll, inte en prövning.",
  "lag": [
   {
    "lag": "BHA",
-   "matcher": 16,
-   "faktiska": 11,
-   "modell_lag": 5.9,
-   "modell_mv": 5.4,
+   "matcher": 17,
+   "faktiska": 12,
+   "modell_lag": 6.7,
+   "modell_mv": 6.4,
    "mv": "Verbruggen",
    "skillnad": -5.6
   },
   {
    "lag": "FUL",
-   "matcher": 16,
+   "matcher": 17,
    "faktiska": 7,
-   "modell_lag": 3.7,
-   "modell_mv": 3.3,
+   "modell_lag": 3.2,
+   "modell_mv": 3.0,
    "mv": "Leno",
-   "skillnad": -3.7
+   "skillnad": -4.0
   },
   {
    "lag": "BOU",
-   "matcher": 16,
+   "matcher": 17,
    "faktiska": 8,
-   "modell_lag": 4.5,
-   "modell_mv": 4.4,
+   "modell_lag": 4.6,
+   "modell_mv": 4.8,
    "mv": "Petrović",
-   "skillnad": -3.6
+   "skillnad": -3.2
+  },
+  {
+   "lag": "BRE",
+   "matcher": 17,
+   "faktiska": 7,
+   "modell_lag": 4.4,
+   "modell_mv": 4.1,
+   "mv": "Kelleher",
+   "skillnad": -2.9
   },
   {
    "lag": "HUL",
-   "matcher": 16,
+   "matcher": 17,
    "faktiska": 7,
-   "modell_lag": 4.5,
-   "modell_mv": 4.2,
+   "modell_lag": 4.6,
+   "modell_mv": 4.1,
    "mv": "Tzolakis",
-   "skillnad": -2.8
+   "skillnad": -2.9
   },
   {
    "lag": "LEE",
-   "matcher": 16,
+   "matcher": 17,
    "faktiska": 9,
    "modell_lag": 6.5,
    "modell_mv": 6.2,
    "mv": "Trafford",
    "skillnad": -2.8
-  },
-  {
-   "lag": "BRE",
-   "matcher": 16,
-   "faktiska": 6,
-   "modell_lag": 3.9,
-   "modell_mv": 3.6,
-   "mv": "Kelleher",
-   "skillnad": -2.4
-  },
-  {
-   "lag": "IPS",
-   "matcher": 16,
-   "faktiska": 0,
-   "modell_lag": 2.4,
-   "modell_mv": 2.4,
-   "mv": "Walton",
-   "skillnad": 2.4
   },
   {
    "lag": "NFO",
@@ -79,78 +70,78 @@
    "matcher": 16,
    "faktiska": 7,
    "modell_lag": 5.1,
-   "modell_mv": 4.8,
+   "modell_mv": 4.9,
    "mv": "Raya",
-   "skillnad": -2.2
+   "skillnad": -2.1
   },
   {
-   "lag": "LIV",
-   "matcher": 16,
-   "faktiska": 7,
-   "modell_lag": 5.2,
-   "modell_mv": 5.1,
-   "mv": "A.Becker",
-   "skillnad": -1.9
+   "lag": "IPS",
+   "matcher": 17,
+   "faktiska": 1,
+   "modell_lag": 3.0,
+   "modell_mv": 3.0,
+   "mv": "Walton",
+   "skillnad": 2.0
   },
   {
    "lag": "MUN",
    "matcher": 16,
    "faktiska": 1,
    "modell_lag": 2.3,
-   "modell_mv": 2.6,
+   "modell_mv": 2.7,
    "mv": "Lammens",
-   "skillnad": 1.6
+   "skillnad": 1.7
   },
   {
    "lag": "SUN",
-   "matcher": 16,
-   "faktiska": 5,
-   "modell_lag": 3.6,
-   "modell_mv": 3.7,
+   "matcher": 17,
+   "faktiska": 6,
+   "modell_lag": 4.6,
+   "modell_mv": 4.3,
    "mv": "Roefs",
-   "skillnad": -1.3
+   "skillnad": -1.7
   },
   {
    "lag": "AVL",
-   "matcher": 16,
-   "faktiska": 6,
-   "modell_lag": 4.5,
-   "modell_mv": 4.8,
+   "matcher": 17,
+   "faktiska": 7,
+   "modell_lag": 5.0,
+   "modell_mv": 5.5,
    "mv": "Suzuki",
-   "skillnad": -1.2
+   "skillnad": -1.5
   },
   {
-   "lag": "EVE",
-   "matcher": 16,
-   "faktiska": 4,
-   "modell_lag": 3.4,
-   "modell_mv": 3.3,
-   "mv": "Pickford",
-   "skillnad": -0.7
+   "lag": "LIV",
+   "matcher": 17,
+   "faktiska": 7,
+   "modell_lag": 5.5,
+   "modell_mv": 5.5,
+   "mv": "A.Becker",
+   "skillnad": -1.5
   },
   {
    "lag": "MCI",
    "matcher": 16,
    "faktiska": 6,
-   "modell_lag": 5.1,
-   "modell_mv": 5.3,
+   "modell_lag": 5.4,
+   "modell_mv": 5.4,
    "mv": "Donnarumma",
-   "skillnad": -0.7
+   "skillnad": -0.6
   },
   {
-   "lag": "CRY",
-   "matcher": 16,
-   "faktiska": 3,
-   "modell_lag": 2.4,
-   "modell_mv": 2.5,
-   "mv": "Henderson",
-   "skillnad": -0.5
+   "lag": "TOT",
+   "matcher": 17,
+   "faktiska": 7,
+   "modell_lag": 6.6,
+   "modell_mv": 6.4,
+   "mv": "Kinsky",
+   "skillnad": -0.6
   },
   {
    "lag": "NEW",
    "matcher": 16,
    "faktiska": 4,
-   "modell_lag": 4.5,
+   "modell_lag": 4.6,
    "modell_mv": 4.5,
    "mv": "Horníček",
    "skillnad": 0.5
@@ -159,28 +150,37 @@
    "lag": "CHE",
    "matcher": 16,
    "faktiska": 3,
-   "modell_lag": 3.5,
+   "modell_lag": 3.4,
    "modell_mv": 3.4,
    "mv": "Martinez",
    "skillnad": 0.4
   },
   {
+   "lag": "CRY",
+   "matcher": 16,
+   "faktiska": 3,
+   "modell_lag": 2.5,
+   "modell_mv": 2.6,
+   "mv": "Henderson",
+   "skillnad": -0.4
+  },
+  {
+   "lag": "EVE",
+   "matcher": 17,
+   "faktiska": 4,
+   "modell_lag": 3.9,
+   "modell_mv": 3.9,
+   "mv": "Pickford",
+   "skillnad": -0.1
+  },
+  {
    "lag": "COV",
    "matcher": 16,
    "faktiska": 3,
-   "modell_lag": 3.0,
+   "modell_lag": 2.9,
    "modell_mv": 3.0,
    "mv": "Rushworth",
-   "skillnad": -0.0
-  },
-  {
-   "lag": "TOT",
-   "matcher": 16,
-   "faktiska": 6,
-   "modell_lag": 6.1,
-   "modell_mv": 6.0,
-   "mv": "Kinsky",
-   "skillnad": -0.0
+   "skillnad": 0.0
   }
  ]
 }
