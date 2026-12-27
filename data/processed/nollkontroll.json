@@ -25,9 +25,9 @@
    "matcher": 17,
    "faktiska": 8,
    "modell_lag": 4.6,
-   "modell_mv": 4.8,
+   "modell_mv": 4.7,
    "mv": "Petrović",
-   "skillnad": -3.2
+   "skillnad": -3.3
   },
   {
    "lag": "BRE",
@@ -42,7 +42,7 @@
    "lag": "HUL",
    "matcher": 17,
    "faktiska": 7,
-   "modell_lag": 4.6,
+   "modell_lag": 4.5,
    "modell_mv": 4.1,
    "mv": "Tzolakis",
    "skillnad": -2.9
@@ -70,9 +70,9 @@
    "matcher": 16,
    "faktiska": 7,
    "modell_lag": 5.1,
-   "modell_mv": 4.9,
+   "modell_mv": 5.0,
    "mv": "Raya",
-   "skillnad": -2.1
+   "skillnad": -2.0
   },
   {
    "lag": "IPS",
@@ -93,13 +93,22 @@
    "skillnad": 1.7
   },
   {
+   "lag": "LIV",
+   "matcher": 17,
+   "faktiska": 7,
+   "modell_lag": 5.5,
+   "modell_mv": 5.4,
+   "mv": "A.Becker",
+   "skillnad": -1.6
+  },
+  {
    "lag": "SUN",
    "matcher": 17,
    "faktiska": 6,
-   "modell_lag": 4.6,
-   "modell_mv": 4.3,
+   "modell_lag": 4.7,
+   "modell_mv": 4.4,
    "mv": "Roefs",
-   "skillnad": -1.7
+   "skillnad": -1.6
   },
   {
    "lag": "AVL",
@@ -111,40 +120,22 @@
    "skillnad": -1.5
   },
   {
-   "lag": "LIV",
+   "lag": "NEW",
    "matcher": 17,
-   "faktiska": 7,
-   "modell_lag": 5.5,
-   "modell_mv": 5.5,
-   "mv": "A.Becker",
-   "skillnad": -1.5
-  },
-  {
-   "lag": "MCI",
-   "matcher": 16,
-   "faktiska": 6,
-   "modell_lag": 5.4,
-   "modell_mv": 5.4,
-   "mv": "Donnarumma",
-   "skillnad": -0.6
+   "faktiska": 4,
+   "modell_lag": 4.6,
+   "modell_mv": 4.5,
+   "mv": "Horníček",
+   "skillnad": 0.5
   },
   {
    "lag": "TOT",
    "matcher": 17,
    "faktiska": 7,
    "modell_lag": 6.6,
-   "modell_mv": 6.4,
+   "modell_mv": 6.5,
    "mv": "Kinsky",
-   "skillnad": -0.6
-  },
-  {
-   "lag": "NEW",
-   "matcher": 16,
-   "faktiska": 4,
-   "modell_lag": 4.6,
-   "modell_mv": 4.5,
-   "mv": "Horníček",
-   "skillnad": 0.5
+   "skillnad": -0.5
   },
   {
    "lag": "CHE",
@@ -163,6 +154,15 @@
    "modell_mv": 2.6,
    "mv": "Henderson",
    "skillnad": -0.4
+  },
+  {
+   "lag": "MCI",
+   "matcher": 17,
+   "faktiska": 6,
+   "modell_lag": 5.8,
+   "modell_mv": 5.8,
+   "mv": "Donnarumma",
+   "skillnad": -0.2
   },
   {
    "lag": "EVE",
