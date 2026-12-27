@@ -132,7 +132,7 @@
    "lag": "TOT",
    "matcher": 17,
    "faktiska": 7,
-   "modell_lag": 6.6,
+   "modell_lag": 6.7,
    "modell_mv": 6.5,
    "mv": "Kinsky",
    "skillnad": -0.5
