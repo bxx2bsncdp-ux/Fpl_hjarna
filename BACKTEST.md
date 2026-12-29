@@ -1,10 +1,17 @@
 # Backtest av xP-modellen
 
-Körd 2026-12-22 med planeraren 4.1.1 (`python3 tools/backtest.py`). Rådata: `data/processed/backtest.json`.
+Körd 2026-12-29 med planeraren 4.1.1 (`python3 tools/backtest.py`). Rådata: `data/processed/backtest.json`.
 
 ## 1. Sanna prognoser (sparade före deadline)
 
-Inga sparade prognoser med utfall ännu.
+Spelare som spelade minst 1 minut. MAE = snittfel i poäng, ρ = rangkorrelation.
+
+| Omgång | Version | Spelare | Egen MAE | FPL ep_next MAE | FPL Cat MAE | Blandning MAE | SquadPilot | Egen ρ | FPL ρ | FPL Cat ρ |
+|---|---|---|---|---|---|---|---|---|---|---|
+| GW16 | 3.1 | 310 | 1.97 | 2.13 | – | 1.97 | saknas | 0.42 | 0.35 | – |
+| GW17 | 4.1.1 | 306 | 1.93 | 2.10 | 1.96 | 1.93 | saknas | 0.39 | 0.32 | 0.39 |
+
+Bara 2 omgång(ar) med utfall: för lite för att dra slutsatser om vilken källa som är bäst. Från 3.4 sparas även startchans, chans till 0 minuter, förväntade minuter, P10, P90 och chans till 10+, så att Brier-poäng och täckning kan mätas på sanna prognoser framöver.
 
 ## 2. Tidigare säsonger (planerarens egen modell, omgång för omgång)
 
@@ -127,15 +134,15 @@ Uppmätta minuter per inhopp (2023-24, 2024-25, 2025-26, 2026-27): **18.2** (pla
 
 ## 4. BPS → bonus 2026-27
 
-BPS ändrades inför 2026-27. Ny tabell anpassad på GW1–10 (1199 fall), prövad på GW11+ (1233 fall), källa GW1-15 från FPL:s matchdata. Kvadratfel per match (lägre är bättre):
+BPS ändrades inför 2026-27. Ny tabell anpassad på GW1–10 (1199 fall), prövad på GW11+ (1762 fall), källa GW1-17 från FPL:s matchdata. Kvadratfel per match (lägre är bättre):
 
 | Vikt BPS | Gammal tabell (äldre säsonger) | Ny tabell (2026-27) |
 |---|---|---|
-| 0.0 | 0.45750 | 0.45750 |
-| 0.4 | 0.43536 | 0.43431 |
-| 0.6 | 0.42967 | 0.42901 |
-| 0.8 | 0.42757 | 0.42792 |
-| 1.0 | 0.42907 | 0.43102 |
+| 0.0 | 0.45525 | 0.45525 |
+| 0.4 | 0.43405 | 0.43343 |
+| 0.6 | 0.42871 | 0.42868 |
+| 0.8 | 0.42688 | 0.42803 |
+| 1.0 | 0.42855 | 0.43149 |
 
 Beslut: gammal tabell behålls (den nya var inte bättre på GW11+)
 
