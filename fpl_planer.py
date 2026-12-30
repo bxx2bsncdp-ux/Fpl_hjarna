@@ -1505,16 +1505,27 @@ def load_fplcat(D):
         src_log("FPL Cat", "cache", ts)
     else:
         print("Hämtar FPL Cat ...")
-        req = urllib.request.Request(FC_URL if keyed else FC_FREE, headers=dict(
-            {"User-Agent": UA, "Accept": "application/json"}, **({"Authorization": f"Bearer {key}"} if keyed else {})))
-        try:
+        fb_note = ""
+
+        def _fc_get(url, auth):
+            req = urllib.request.Request(url, headers=dict(
+                {"User-Agent": UA, "Accept": "application/json"}, **({"Authorization": f"Bearer {key}"} if auth else {})))
             with urllib.request.urlopen(req, timeout=30) as r:
-                new = json.loads(r.read().decode("utf-8"))
+                return json.loads(r.read().decode("utf-8"))
+        try:
+            try:
+                new = _fc_get(FC_URL if keyed else FC_FREE, keyed)
+            except urllib.error.HTTPError as e0:
+                if not (keyed and e0.code == 403):      # 403 med nyckel = Pro/provperiod slut: visa gratisversionen i stället
+                    raise
+                new = _fc_get(FC_FREE, False)
+                keyed = False
+                fb_note = "Pro-provperioden har tagit slut, visar gratisversionen (en omgång)"
             new["_keyed"] = keyed
             with open(fp, "w", encoding="utf-8") as fh:
                 json.dump(new, fh)
             data, ts = new, time.time()
-            src_log("FPL Cat", "ok", ts)
+            src_log("FPL Cat", "ok", ts, note=fb_note or None)
         except Exception as e:  # noqa: BLE001 - källan får aldrig stoppa körningen
             note = _err_txt(e)
             if isinstance(e, urllib.error.HTTPError):
