@@ -4111,7 +4111,7 @@ def lage_html(D, S):
     cells = [(str(me["rank"]), f"plats av {R['n'] + 1}" if S["full"] else "plats")]
     if S["full"]:
         cells += [(f'{S["me"]["vinst"]:.1f}%', "vinstchans"), (f'{S["me"]["topp3"]:.0f}%', "topp 3")]
-    out += '<div class="gainrow">' + "".join(f'<div class="led"><b>{v}</b><span>{l}</span></div>' for v, l in cells) + '</div>'
+    out += f'<div class="gainrow" style="grid-template-columns:repeat({len(cells)},minmax(0,1fr))">' + "".join(f'<div class="led"><b>{v}</b><span>{l}</span></div>' for v, l in cells) + '</div>'
     if up and left:
         def need(r, what):
             g = r["total"] - me["total"]
