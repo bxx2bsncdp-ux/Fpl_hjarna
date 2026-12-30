@@ -1223,7 +1223,7 @@ def load_understat(D):
     old = sorted((x for x in os.listdir(CACHE) if re.fullmatch(rf"understat_{season}_GW\d+\.csv", x)),
                  key=lambda x: os.path.getmtime(os.path.join(CACHE, x)))
     if old:                                               # senaste lyckade hämtningen (visas på sidan)
-        D.us_last = datetime.fromtimestamp(os.path.getmtime(os.path.join(CACHE, old[-1])), timezone.utc).isoformat(timespec="minutes")
+        D.us_last = datetime.fromtimestamp(os.path.getmtime(os.path.join(CACHE, old[-1])), timezone.utc).isoformat(timespec="seconds")
     if not rows:
         # 4.1: en äldre sparad kopia (från en tidigare omgång) används inte som om den vore aktuell
         last = f"senast lyckad {D.us_last[:10]}" if D.us_last else "aldrig hämtad"
@@ -5385,7 +5385,7 @@ SRC_ORDER = (("FPL API", "Spelare, matcher, ditt lag, ligan, poäng per omgång"
              ("FPL-Core-Insights", "Avslut, xG/xA, straffar, defensivt, målvakter, lagstatistik, cup- och Europamatcher"),
              ("Understat", "xG, npxG, xGChain och xGBuildup"),
              ("StrikerAPI", "Egen xG och xA (de 100 bästa), valfri med gratisnyckel"),
-             ("FPL Cat", "Andra modell: xP, minuter och startchans för 6 omgångar (visas bredvid, vägs inte in)"),
+             ("FPL Cat", "Andra modell: xP, minuter och startchans (visas bredvid, vägs inte in). Pro ger 6 omgångar, gratis 1"),
              ("vaastav", "Förra säsongens klubb och lagstyrka för nyförvärv (lagjustering av xG/xA)"),
              ("SquadPilot", "Andra modell (saknar licens, används inte)"))
 SRC_TXT = {"ok": ("Hämtad", "t-ok"), "gammal": ("Gammal kopia", "t-warn"), "fel": ("Saknas", "t-bad"),
@@ -5445,11 +5445,11 @@ def sources_html(D):
         st = src_status(key)
         lbl, cls = SRC_TXT[st]
         r = SOURCES.get(key, {})
-        note = esc(r.get("note", "")) if st != "ok" else ""
+        note = esc(r.get("note", "")) if (st != "ok" or r.get("note")) else ""
         n_pl, n_f = cov.get(key, (None, None))
         last = {"Understat": getattr(D, "us_last", None), "StrikerAPI": getattr(D, "st_last", None)}.get(key)
         when = _ts_html(r.get("ts"))
-        if last and st != "ok":
+        if last and st != "ok" and parse_time(last):
             when = f"Senast lyckad {esc(sv_dag(parse_time(last), True))}"
         rows.append([f"<b>{esc(key)}</b><span class='s mut'>{esc(what)}</span>",
                      f'<span class="tag {cls}">{lbl}</span>' + (f"<span class='s mut'>{note}</span>" if note else ""),
