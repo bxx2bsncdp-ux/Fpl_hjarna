@@ -48,15 +48,6 @@
    "skillnad": -2.8
   },
   {
-   "lag": "LEE",
-   "matcher": 18,
-   "faktiska": 10,
-   "modell_lag": 7.4,
-   "modell_mv": 7.2,
-   "mv": "Trafford",
-   "skillnad": -2.8
-  },
-  {
    "lag": "NFO",
    "matcher": 17,
    "faktiska": 2,
@@ -64,6 +55,15 @@
    "modell_mv": 4.8,
    "mv": "Sels",
    "skillnad": 2.8
+  },
+  {
+   "lag": "LEE",
+   "matcher": 18,
+   "faktiska": 10,
+   "modell_lag": 7.4,
+   "modell_mv": 7.3,
+   "mv": "Trafford",
+   "skillnad": -2.7
   },
   {
    "lag": "IPS",
@@ -141,7 +141,7 @@
    "lag": "MCI",
    "matcher": 18,
    "faktiska": 6,
-   "modell_lag": 6.3,
+   "modell_lag": 6.2,
    "modell_mv": 6.3,
    "mv": "Donnarumma",
    "skillnad": 0.3
