@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-FPL-planeraren - körs i a-Shell på iPhone (bara standardbiblioteket, inga installationer)
+FPL-planeraren - körs i GitHub Actions och visas på GitHub Pages (bara standardbiblioteket, inga installationer)
 
   python3 fpl_planer.py          frågar om lag-ID, liga, spelstil, bank och fria byten
   python3 fpl_planer.py snabb    kör direkt med sparade inställningar
 
-Skriver fpl_rapport.html i samma mapp. Öppna den i Filer-appen och tryck på den.
+Skriver fpl_rapport.html i samma mapp (i GitHub Actions: site/index.html).
 
 Vad som räknas fram:
   * Förväntade poäng (xP) per spelare och omgång från FPL:s egna poängregler:
@@ -24,7 +24,7 @@ import json, random, os, sys, math, html, re, time, itertools, urllib.request, u
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "4.1.1"
+VERSION = "4.2"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
 DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
@@ -174,6 +174,8 @@ def _err_txt(e):
 
 
 def _src_of(name):
+    if name.startswith("prog_"):
+        return ALT_NAME.get(name[5:].split(".")[0].split("_")[0], "Övrigt")
     return "FPL-Core-Insights" if name.startswith("core") else "SquadPilot" if name.startswith("sp_") else "Övrigt"
 
 
@@ -255,11 +257,15 @@ DEFAULT_URLS = {
     "font_css": "https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Big+Shoulders+Display:wght@700;900&family=Doto:wght@800;900&display=swap",
     "understat_api": "https://understat.com/getLeagueData/EPL/{season}",
     "understat_league": "https://understat.com/league/EPL/{season}",
+    "prog_core": "https://raw.githubusercontent.com/cooperoliver-py/FPL-Core-Insights/main/predictions/latest.csv",
+    "prog_plcat": "https://raw.githubusercontent.com/oladeeayo/pl-catalogue/main/data/{season}/gws/xP1.csv",
+    "prog_plcat_manifest": "https://raw.githubusercontent.com/oladeeayo/pl-catalogue/main/data/{season}/manifest.json",
     "vaastav": "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}/gws/merged_gw.csv",
 }
 URL_GLOBALS = {"fpl_api": "API", "core_fixtures": "CORE_URL", "core_tournament": "CORE_BASE", "squadpilot": "SP_URL",
                "shirt": "SHIRT_URL", "badge": "BADGE_URL", "font_css": "FONT_CSS_URL",
-               "understat_api": "US_API_URL", "understat_league": "US_LEAGUE_URL"}
+               "understat_api": "US_API_URL", "understat_league": "US_LEAGUE_URL",
+               "prog_core": "ALT_CORE_URL", "prog_plcat": "ALT_PLCAT_URL", "prog_plcat_manifest": "ALT_PLCAT_MANIFEST"}
 
 
 def apply_urls(c):
@@ -357,6 +363,7 @@ def load_cfg():
     c.setdefault("squadpilot", False)    # SquadPilot saknar licens: används bara om du slår på det själv
     c.setdefault("striker", False)       # StrikerAPI: egen xG/xA, kräver gratisnyckel (STRIKER_API_KEY eller .striker_nyckel)
     c.setdefault("fplcat", True)         # FPL Cat: nyckel i FPLCAT_API_KEY eller .env.local, annars gratisversionen (1 omgång)
+    c.setdefault("prognoser", True)      # öppna prognoser från GitHub (Core-prognos och pl-catalogue), visas bredvid egen xP
     if os.environ.get("FPL_TEAM_ID"):
         c["team_id"] = parse_team_id(os.environ["FPL_TEAM_ID"]) or c.get("team_id")
     if os.environ.get("FPL_LEAGUE_ID", "").isdigit():
@@ -1552,6 +1559,168 @@ def load_fplcat(D):
           + ("" if D.fcat_meta["keyed"] else " (utan nyckel: bara nästa omgång)"))
 
 
+# ----------------------------------------------------------------------- öppna prognoser från GitHub
+# Två andra modeller som ger flera omgångar framåt. De visas bredvid egen xP och vägs aldrig in i den.
+
+ALT_CORE_URL = DEFAULT_URLS["prog_core"]
+ALT_PLCAT_URL = DEFAULT_URLS["prog_plcat"]
+ALT_PLCAT_MANIFEST = DEFAULT_URLS["prog_plcat_manifest"]
+ALT_NAME = {"core": "Core-prognos", "plcat": "pl-catalogue"}
+ALT_CREDIT = {"core": 'Core-prognos: <a href="https://github.com/cooperoliver-py/FPL-Core-Insights">cooperoliver-py/FPL-Core-Insights</a>',
+              "plcat": 'pl-catalogue: <a href="https://github.com/oladeeayo/pl-catalogue">oladeeayo/pl-catalogue</a>'}
+ALT_MAX_DAYS = {"core": 4, "plcat": 10}      # äldre än så = "gammal kopia" (uppdateras dagligen resp. varje vecka)
+ALT_MIN_MATCH = 0.8                          # minst så stor andel av raderna måste stämma med FPL:s spelare
+
+
+def _num(x):
+    """Tal eller None (tomt, text, nan och oändligt = okänt, aldrig 0)."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _alt_parse_core(D, rows):
+    """Core-prognos: en rad per spelare, kolumner GW{n}_predicted_points. Spelaren kontrolleras mot FPL:s code."""
+    out, ok, n = {}, 0, 0
+    for r in rows:
+        pid = _num(r.get("player_id"))
+        if pid is None:
+            continue
+        n += 1
+        p = D.players.get(int(pid))
+        if not p or _num(r.get("player_code")) != p.get("code"):
+            continue
+        ok += 1
+        v = {}
+        for k, x in r.items():
+            m = re.match(r"GW(\d+)_predicted_points$", k or "")
+            if m and _num(x) is not None:
+                v[int(m.group(1))] = _num(x)
+        if v:
+            out[int(pid)] = v
+    return out, (ok / n if n else 0.0), (rows[0].get("forecast_created_at") if rows else None)
+
+
+def _alt_parse_plcat(D, rows):
+    """pl-catalogue: en rad per spelare och match (dubbelomgång = två rader som summeras).
+    Id:t kontrolleras mot namnet i FPL. Rader för omgångar utanför planperioden hoppas över."""
+    out, ok, n, gws = {}, 0, 0, set(D.gws)
+    for r in rows:
+        g, pid, x = _num(r.get("gw")), _num(r.get("element")), _num(r.get("xp"))
+        if g is None or pid is None or x is None or int(g) not in gws:
+            continue
+        n += 1
+        p = D.players.get(int(pid))
+        if not p or (r.get("name") or "").strip() != (p.get("web_name") or "").strip():
+            continue
+        ok += 1
+        v = out.setdefault(int(pid), {})
+        v[int(g)] = v.get(int(g), 0.0) + x
+    return out, (ok / n if n else 0.0), None
+
+
+def load_alt(D):
+    """Hämtar de öppna prognoserna. Varje källa för sig: faller den ena bort visas den andra ändå."""
+    D.alt, D.alt_meta = {}, {}
+    if not getattr(D, "use_alt", True):
+        for nm in ALT_NAME.values():
+            src_log(nm, "av")
+        return
+    first = D.deadlines.get(1)
+    season = f"{first.year}-{(first.year + 1) % 100:02d}" if first else ""
+    now = datetime.now(timezone.utc)
+    for key, url, parse in (("core", ALT_CORE_URL, _alt_parse_core), ("plcat", ALT_PLCAT_URL, _alt_parse_plcat)):
+        nm = ALT_NAME[key]
+        try:
+            rows = fetch_csv(url.format(season=season), f"prog_{key}.csv")
+            if not rows:
+                if src_status(nm) != "fel":
+                    src_log(nm, "fel", note="filen saknas eller är tom")
+                continue
+            vals, share, created = parse(D, rows)
+            if share < ALT_MIN_MATCH:
+                raise ValueError(f"bara {100 * share:.0f} % av raderna stämmer med FPL:s spelare, används inte")
+            if key == "plcat":
+                created = _alt_manifest_time(ALT_PLCAT_MANIFEST.format(season=season))
+            vals = {i: {g: x for g, x in v.items() if g in D.gws} for i, v in vals.items()}
+            vals = {i: v for i, v in vals.items() if v}
+            gws = sorted({g for v in vals.values() for g in v})
+            if not gws or gws[0] != D.gws[0]:
+                raise ValueError(f"saknar prognos för GW{D.gws[0]}, används inte")
+            ct = parse_time(created or "")
+            if ct and (now - ct).total_seconds() > ALT_MAX_DAYS[key] * 86400:
+                src_log(nm, "gammal", note=f"prognosen gjordes {sv_dag(ct, True)}")
+            D.alt[key] = vals
+            D.alt_meta[key] = {"gws": gws, "created": created}
+            print(f"  {nm}: {len(vals)} spelare, GW{gws[0]}–{gws[-1]}")
+        except Exception as e:
+            SOURCES.pop(nm, None)
+            src_log(nm, "fel", note=str(e)[:140] if isinstance(e, ValueError) else _err_txt(e))
+
+
+def _alt_manifest_time(url):
+    """När pl-catalogue byggdes senast (manifest.json). None om det inte går att läsa: tiden är då okänd."""
+    fp = os.path.join(CACHE, "prog_plcat_manifest.json")
+    try:
+        if NET["down"]:
+            raise OSError("inget nät")
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            txt = r.read().decode("utf-8")
+        json.loads(txt)
+        with open(fp, "w", encoding="utf-8") as fh:
+            fh.write(txt)
+    except Exception:
+        if not os.path.exists(fp):
+            return None
+    try:
+        with open(fp, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return next((str(d[k]) for k in ("exported_at", "generated_at", "export_timestamp", "created_at", "timestamp") if d.get(k)), None)
+    except Exception:
+        return None
+
+
+def alt_models(D):
+    """Alla andra modeller som finns i körningen: [(nyckel, namn, {spelare: {omgång: xP}})]."""
+    out = [(k, ALT_NAME[k], D.alt[k]) for k in ALT_NAME if (getattr(D, "alt", None) or {}).get(k)]
+    if getattr(D, "fcat_ok", False):
+        out.append(("fplcat", "FPL Cat", {i: {g: x["xp"] for g, x in v.items() if x.get("xp") is not None}
+                                          for i, v in D.fcat.items()}))
+    return out
+
+
+def alt_credits(D):
+    """Källhänvisningar för de modeller som visas (FPL Cat:s är ett villkor)."""
+    c = [ALT_CREDIT[k] for k in ALT_NAME if (getattr(D, "alt", None) or {}).get(k)]
+    return " · ".join(c + ([FC_CREDIT] if getattr(D, "fcat_ok", False) else []))
+
+
+def second_opinion(D, o, i):
+    """Vad andra modeller säger om ett byte: [(namn, skillnad i xP in − ut, första omg., sista omg.)].
+    Bara omgångar där modellen har båda spelarna räknas."""
+    out = []
+    for _, nm, v in alt_models(D):
+        a, b = v.get(o) or {}, v.get(i) or {}
+        gws = [g for g in D.gws if g in a and g in b]
+        if gws:
+            out.append((nm, sum(b[g] - a[g] for g in gws), gws[0], gws[-1]))
+    return out
+
+
+def opinion_html(D, o, i):
+    ops = second_opinion(D, o, i)
+    if not ops:
+        return ""
+    yes = sum(1 for x in ops if x[1] > 0)
+    lbl, cls = (("Andra modeller håller med", "t-ok") if yes == len(ops) else
+                ("Andra modeller håller inte med", "t-bad") if not yes else ("Modellerna är oeniga", "t-warn"))
+    cells = " · ".join(f'{esc(nm)} <b class="{"pos" if d > 0 else "neg"}">{d:+.1f}</b> (GW{a}{f"–{b}" if b != a else ""})' for nm, d, a, b in ops)
+    return f'<div class="when"><span class="tag {cls}">{lbl}</span> {cells} xP för bytet</div>'
+
+
 def us_rates(D, i):
     """xGChain och xGBuildup per 90 från Understat (None om data saknas eller under 90 min)."""
     u = getattr(D, "us", {}).get(i)
@@ -2406,7 +2575,7 @@ def fixture_points(D, i, opp, home, diff, detail=None, rest=7.0, gw=None):
 
 # ======================================================================= poängfördelning (osäkerhet)
 
-DIST_MIN_XP = 6.0      # fördelning räknas för truppen och spelare med minst så här mycket xP över perioden (tid i a-Shell)
+DIST_MIN_XP = 6.0      # fördelning räknas för truppen och spelare med minst så här mycket xP över perioden (körtid)
 DIST_PRUNE = 1e-6      # sannolikheter under detta tas bort (påverkar inte P10/P90)
 BONUS_SPLIT = (1 / 3, 1 / 3, 1 / 3)   # P(1, 2, 3 bonus | bonus > 0). Uppmätt i vaastav 2023-24 - 2025-26: 0,33/0,33/0,33
 # Etiketter (beskrivande, påverkar inte xP). Gränserna valdes från fördelningen för spelare med minst 2 xP i GW16 2026/27:
@@ -3775,6 +3944,7 @@ def save_xp_history(D, plan):
                 "fpl_ep": r2({i: f(p.get("ep_next")) for i, p in D.players.items()}),
                 "fplcat": r2({i: f(v[gw].get("xp")) for i, v in (getattr(D, "fcat", {}) or {}).items()
                               if gw in v and v[gw].get("xp") is not None}),
+                **{"prog_" + k: r2({i: v[gw] for i, v in (getattr(D, "alt", None) or {}).get(k, {}).items() if gw in v}) for k in ALT_NAME},
                 "fpl_ep_this": r2({i: f(p.get("ep_this")) for i, p in D.players.items()}),
                 "blend": r2(D.xp[gw]),
                 # för backtest (fas 4): startchans, chans till 0 minuter, förväntade minuter, golv, tak och chans till 10+
@@ -3816,7 +3986,8 @@ def spearman(a, b):
     return num / den if den else None
 
 
-ACC_SOURCES = (("ours", "Egen"), ("squadpilot", "SquadPilot"), ("fpl_ep", "FPL"), ("base", "Förra omg."))
+ACC_SOURCES = (("ours", "Egen"), ("squadpilot", "SquadPilot"), ("fpl_ep", "FPL"),
+               ("prog_core", "Core-prognos"), ("prog_plcat", "pl-catalogue"), ("fplcat", "FPL Cat"), ("base", "Förra omg."))
 
 
 def model_accuracy(D, n=5):
@@ -3912,7 +4083,77 @@ def squad_weights(D, squad, plan=None, rival=None, template=()):
     return {i: eff[i] / hsum[i] for i in eff if hsum[i] > 0}
 
 
-def simulate_league(D, plan=None, runs=SIM_RUNS, seed=16):
+RISK_MIN_PCT = 1.0     # under så här stor chans att vinna i alla planer jämförs i stället topp 3 (antagande)
+
+
+def risk_call(res, runs):
+    """Lönar det sig att ta mer risk? Jämför plan C (uppsida) med plan A i samma simulerade utfall, körning för körning.
+    Skillnaden räknas bara om den är större än två standardfel, annars är den slump."""
+    if "A" not in res or "C" not in res:
+        return None
+    best = max(100 * sum(res[k]["v"]) / runs for k in ("A", "C"))
+    key, namn = ("v", "vinna ligan") if best >= RISK_MIN_PCT else ("t", "sluta topp 3")
+    d = [int(c) - int(a) for a, c in zip(res["A"][key], res["C"][key])]
+    m = sum(d) / runs
+    se = math.sqrt(max(sum((x - m) ** 2 for x in d) / max(runs - 1, 1), 0.0) / runs)
+    call = "risk" if m > 2 * se and m > 0 else "lugn" if m < -2 * se and m < 0 else "lika"
+    return {"mal": namn, "diff": 100 * m, "se": 100 * se, "val": call}
+
+
+def lage_html(D, S):
+    """Läge i ligan på Översikt: var du ligger, vad som krävs och om det lönar sig att ta mer risk än plan A."""
+    R = D.ref
+    if not S or not R or not R.get("me"):
+        return ""
+    me, left = R["me"], len(D.future)
+    up = sorted((r for r in R["rows"] if r["rank"] < me["rank"]), key=lambda r: r["rank"])
+    out = f'<h2>Läget i ligan <small>{esc(R["name"])}</small></h2><div class="card">'
+    cells = [(str(me["rank"]), f"plats av {R['n'] + 1}" if S["full"] else "plats")]
+    if S["full"]:
+        cells += [(f'{S["me"]["vinst"]:.1f}%', "vinstchans"), (f'{S["me"]["topp3"]:.0f}%', "topp 3")]
+    out += f'<div class="gainrow" style="grid-template-columns:repeat({len(cells)},minmax(0,1fr))">' + "".join(f'<div class="led"><b>{v}</b><span>{l}</span></div>' for v, l in cells) + '</div>'
+    if up and left:
+        def need(r, what):
+            g = r["total"] - me["total"]
+            return f'{g} poäng till {what} ({g / left:.1f} per omgång i {left} omgångar)'
+        near = up[-1]
+        out += f'<div class="s" style="margin-top:8px">{need(near, "platsen ovanför, " + esc(near["entry_name"]))}'
+        if S["full"]:
+            if me["rank"] > 4:
+                third = next((r for r in up if r["rank"] == 3), None)
+                out += f'<br>{need(third, "plats 3")}' if third else ""
+            out += f'<br>{need(up[0], "ledaren")}' if up[0] is not near else ""
+        out += '.</div>'
+    rc, pl = S.get("risk"), S.get("planer") or {}
+    if rc and S["full"]:
+        lbl, cls, txt = {
+            "risk": ("Mer risk kan löna sig nu", "t-warn", f'Plan C (uppsida) ger större chans att {rc["mal"]} än plan A: {rc["diff"]:+.1f} procentenheter.'),
+            "lugn": ("Ta inte mer risk än", "t-ok", f'Plan C (uppsida) ger mindre chans att {rc["mal"]} än plan A: {rc["diff"]:+.1f} procentenheter. Följ plan A.'),
+            "lika": ("Ingen skillnad än", "t-mut", f'Plan C (uppsida) ändrar chansen att {rc["mal"]} med {rc["diff"]:+.1f} procentenheter, vilket är inom slumpen. Följ plan A.')}[rc["val"]]
+        out += f'<div class="when" style="margin-top:8px"><span class="tag {cls}">{lbl}</span> {txt}</div>'
+        cmv = (getattr(D, "plans", {}) or {}).get("C") or []
+        if rc["val"] == "risk" and cmv:
+            mv = ", ".join(f"{esc(pname(D, o))} → {esc(pname(D, i))}" for o, i in cmv[0]["moves"]) or "spara bytet"
+            out += (f'<div class="s" style="margin-top:6px">Plan C den här omgången: <b>{mv}</b>, kapten <b>{esc(pname(D, cmv[0]["cap"]))}</b>'
+                    + (f', <b class="neg">−{HIT_COST * cmv[0]["hits"]} poäng</b> i minuspoäng (inräknat)' if cmv[0]["hits"] else "") + '.</div>')
+            for o, i in cmv[0]["moves"]:
+                op = opinion_html(D, o, i)
+                if op:
+                    out += f'<div class="s" style="margin-top:6px"><b>{esc(pname(D, o))} → {esc(pname(D, i))}</b></div>{op}'
+            pa, pc = pl.get("A"), pl.get("C")
+            out += ('<div class="s mut" style="margin-top:6px">Det är en chansning: '
+                    + (f'snittplatsen blir sämre ({pc["plats"]:.1f} mot {pa["plats"]:.1f}). ' if pa and pc and pc["plats"] > pa["plats"] else "")
+                    + 'Rådet bygger på vår egen xP, så väg in vad de andra modellerna säger.</div>')
+        out += ('<div class="tblw">' + table(["Plan", "Vinna", "Topp 3", "Snittplats"],
+                [[f"<b>{k}</b> {esc(PLAN_INFO[k][0])}", f'{pl[k]["vinst"]:.1f}%', f'{pl[k]["topp3"]:.0f}%', f'{pl[k]["plats"]:.1f}']
+                 for k in ("A", "B", "C") if k in pl], num=(1, 2, 3)) + '</div>')
+        out += (f'<div class="note">{S["runs"]} simulerade säsonger med truppen varje plan slutar med, mot samma utfall (siffrorna högst upp gäller truppen du har nu). Rivalernas framtida byten '
+                'och alla chips saknas, så läs skillnaderna mellan planerna, inte de exakta procenten. Räknas om vid varje uppdatering. '
+                'Planerna finns under <a href="#byten">Transfers</a>.</div>')
+    return out + '</div>'
+
+
+def simulate_league(D, plan=None, runs=SIM_RUNS, seed=16, plans=None):
     """Monte Carlo över resten av säsongen. Varje körning slumpar EN poängsumma per spelare (gammafördelning
     runt hans xP), så samma spelare ger samma poäng i alla lag som har honom - skillnaderna avgör.
     Alla lag behåller sin nuvarande trupp men ställer upp sin bästa elva. Chips och byten räknas inte."""
@@ -3947,8 +4188,26 @@ def simulate_league(D, plan=None, runs=SIM_RUNS, seed=16):
     for i in players:
         m = mpos[POS[i]]
         T[i] = max(0.0, m + SIM_SHRINK * (H[i] - m)) + per * max(0.0, m + SIM_SHRINK_LATE * (H[i] - m))
+    # plan A, B och C prövas mot exakt samma slumpade utfall. Spelare som bara finns i en plan dras ur en egen
+    # slumpserie, så siffrorna för ligan blir desamma med och utan planerna.
+    alt_w = {}
+    for kind, pl in (plans or {}).items():
+        last = [st for st in pl if st["chip"] != "freehit"]
+        if last:
+            alt_w[kind] = (squad_weights(D, last[-1]["squad"]), HIT_COST * sum(st["hits"] for st in pl))
+    extra = sorted({i for w, _ in alt_w.values() for i in w} - set(players))
+    for i in extra:
+        m = mpos[POS[i]]
+        h_ = sum(D.xp[g].get(i, 0.0) for g in D.gws)
+        T[i] = max(0.0, m + SIM_SHRINK * (h_ - m)) + per * max(0.0, m + SIM_SHRINK_LATE * (h_ - m))
+    n_base = len(players)
+    players = players + extra
     idx = {i: n for n, i in enumerate(players)}
-    base = [T[i] / SIM_SCALE for i in players]
+    base = [T[i] / SIM_SCALE for i in players[:n_base]]
+    xbase = [T[i] / SIM_SCALE for i in extra]
+    aw = {k: ([(idx[i], m) for i, m in w.items()], hit) for k, (w, hit) in alt_w.items()}
+    res = {k: {"v": [], "t": [], "p": 0} for k in aw}
+    xrng = random.Random(seed + 1)
     tw = [[(idx[i], m) for i, m in t["w"].items()] for t in teams]
     me_k = next(k for k, t in enumerate(teams) if t["du"])
     rng = random.Random(seed)
@@ -3958,6 +4217,8 @@ def simulate_league(D, plan=None, runs=SIM_RUNS, seed=16):
     my_places = []
     for _ in range(runs):
         pts = [gam(a * math.exp(rng.gauss(0, SIM_RATE_SD) - SIM_RATE_SD ** 2 / 2), SIM_SCALE) if a > 0 else 0.0 for a in base]
+        pts += [xrng.gammavariate(a * math.exp(xrng.gauss(0, SIM_RATE_SD) - SIM_RATE_SD ** 2 / 2), SIM_SCALE) if a > 0 else 0.0
+                for a in xbase]
         fin = [teams[k]["poang"] + sum(pts[j] * m for j, m in tw[k]) for k in range(nt)]
         order = sorted(range(nt), key=lambda k: -fin[k])
         best = fin[order[0]]
@@ -3973,6 +4234,12 @@ def simulate_league(D, plan=None, runs=SIM_RUNS, seed=16):
             if fin[k] < mine:
                 above[k] += 1
         my_places.append(1 + sum(1 for k in range(nt) if fin[k] > mine))
+        for kind, (w, hit) in aw.items():
+            x = teams[me_k]["poang"] - hit + sum(pts[j] * m for j, m in w)
+            pl_ = 1 + sum(1 for k in range(nt) if k != me_k and fin[k] > x)
+            res[kind]["v"].append(pl_ == 1)
+            res[kind]["t"].append(pl_ <= 3)
+            res[kind]["p"] += pl_
     for k, t in enumerate(teams):
         t["vinst"] = 100 * wins[k] / runs
         t["topp3"] = 100 * top3[k] / runs
@@ -3998,7 +4265,9 @@ def simulate_league(D, plan=None, runs=SIM_RUNS, seed=16):
         if abs(d * T.get(i, 0)) >= 0.5:
             diffs.append((d * T[i], i, max(me["w"].get(i, 0), rival["w"].get(i, 0)) > 1.3))
     diffs.sort(key=lambda x: -abs(x[0]))
-    return {"teams": sorted(teams, key=lambda t: t["rank"]), "me": me, "rival": rival, "diffs": diffs[:10], "full": full,
+    planer = {k: {"vinst": 100 * sum(r["v"]) / runs, "topp3": 100 * sum(r["t"]) / runs, "plats": r["p"] / runs}
+              for k, r in res.items()}
+    return {"planer": planer, "risk": risk_call(res, runs), "teams": sorted(teams, key=lambda t: t["rank"]), "me": me, "rival": rival, "diffs": diffs[:10], "full": full,
             "runs": runs, "gw_from": D.next_gw, "gw_to": D.last_gw, "rank_now": me["rank"],
             "med": q(0.5), "lo": q(0.1), "hi": q(0.9), "offset": offset, "n": nt,
             "beat": nt - sum(my_places) / runs, "edge": me["xp"] - sum(t["xp"] for t in others) / len(others),
@@ -4477,7 +4746,7 @@ function openP(id){var p=PL[id];if(!p||!dlg)return;lastFocus=d.activeElement;
   '<h3>Poäng och prognos</h3>'+svgBars(p)+'<div class="note">Grå = verkliga poäng i de senaste omgångarna. Grön = xP framåt. Strecket på första stapeln = golv och tak (P10–P90): 8 av 10 utfall väntas hamna där.</div>'+
   '<h3>Per omgång</h3><div class="tblw"><table class="tbl"><tr><th>Omg.</th><th>Match</th><th class="r">xP</th><th class="r">Min</th><th class="r">Spelar ej</th></tr>'+rows+'</table></div>'+
   (wr?'<h3>Statistik</h3><div class="tblw"><table class="tbl"><tr><th>Fönster</th><th class="r">Omg.</th><th class="r">Min</th><th class="r">Poäng</th><th class="r">xG/90</th><th class="r">xA/90</th>'+(p.p<4?'<th class="r">DC/90</th>':'')+'</tr>'+wr+'</table></div><div class="note">Från FPL:s data per omgång. Hemma och borta gäller hela säsongen.</div>':'')+
-  ssTable(p)+fcTable(p)+
+  axTable(p)+ssTable(p)+fcTable(p)+
   '</div>';
  dlg.hidden=false;root.classList.add('modal');var b=dlg.querySelector('.x');if(b)b.focus();}
 function ssTable(p){if(!p.ss||!P.sk)return '';var r='',v=function(x){return x==null?'–':(+x).toFixed(2);};
@@ -4486,6 +4755,10 @@ function ssTable(p){if(!p.ss||!P.sk)return '';var r='',v=function(x){return x==n
  if(!r)return '';
  return '<h3>Statistik per källa <small>per 90 min</small></h3><div class="tblw"><table class="tbl"><tr><th>Fält</th><th>Källa</th><th class="r">Senaste 6</th><th class="r">Säsong</th></tr>'+r+'</table></div>'+
   '<div class="note">Varje leverantör har sin egen xG-modell. Värdena visas sida vid sida och slås inte ihop. FPL = FPL:s officiella data, Core = FPL-Core-Insights, Understat = understat.com, Striker = StrikerAPI (de två sista bara säsong; Striker bara för de 100 bästa). ber. = beräknat från källans värden. Per 90 räknas på minuterna i källans egna matcher.</div>';}
+function axTable(p){if(!p.ax||!P.axn)return '';var r='';
+ for(var k=0;k<NG;k++){r+='<tr><td>GW'+G[k]+'</td><td class="r"><b>'+f1(p.x[k])+'</b></td>'+p.ax.map(function(a){var x=a[k];return '<td class="r">'+(x==null?'–':f1(x))+'</td>';}).join('')+'</tr>';}
+ return '<h3>Vad andra modeller säger <small>xP</small></h3><div class="tblw"><table class="tbl"><tr><th>Omg.</th><th class="r">Egen</th>'+P.axn.map(function(x){return '<th class="r">'+h(x)+'</th>';}).join('')+'</tr>'+r+'</table></div>'+
+  '<div class="note">Andra modeller visas bredvid och vägs inte in i egen xP. – = modellen har ingen prognos för omgången. '+P.axc+'.</div>';}
 function fcTable(p){if(!p.fc||!P.fccr)return '';var r='',v=function(x,d){return x==null?'–':(+x).toFixed(d);};
  for(var k=0;k<NG;k++){var e=p.fc[k];if(!e)continue;
   r+='<tr><td>GW'+G[k]+'</td><td class="r"><b>'+v(e[0],1)+'</b></td><td class="r">'+f1(p.x[k])+'</td><td class="r">'+(e[1]==null?'–':Math.round(e[1]))+'</td><td class="r">'+(e[2]==null?'–':Math.round(e[2]*100)+'%')+'</td><td class="r">'+(e[3]==null?'–':v(e[3],0)+'–'+v(e[4],0))+'</td></tr>';}
@@ -5386,6 +5659,8 @@ SRC_ORDER = (("FPL API", "Spelare, matcher, ditt lag, ligan, poäng per omgång"
              ("Understat", "xG, npxG, xGChain och xGBuildup"),
              ("StrikerAPI", "Egen xG och xA (de 100 bästa), valfri med gratisnyckel"),
              ("FPL Cat", "Andra modell: xP, minuter och startchans (visas bredvid, vägs inte in). Pro ger 6 omgångar, gratis 1"),
+             ("Core-prognos", "Andra modell: xP för 5 omgångar, uppdateras dagligen (visas bredvid, vägs inte in)"),
+             ("pl-catalogue", "Andra modell: xP för resten av säsongen, uppdateras varje vecka (visas bredvid, vägs inte in)"),
              ("vaastav", "Förra säsongens klubb och lagstyrka för nyförvärv (lagjustering av xG/xA)"),
              ("SquadPilot", "Andra modell (saknar licens, används inte)"))
 SRC_TXT = {"ok": ("Hämtad", "t-ok"), "gammal": ("Gammal kopia", "t-warn"), "fel": ("Saknas", "t-bad"),
@@ -5431,6 +5706,7 @@ def src_coverage(D):
            "Understat": (len(getattr(D, "us", {})), len(US_STAT) if getattr(D, "us_ok", False) else 0),
            "StrikerAPI": (len(getattr(D, "st", {})), len(ST_STAT) if getattr(D, "st_ok", False) else 0),
            "FPL Cat": (len(getattr(D, "fcat", {})), 4 if getattr(D, "fcat_ok", False) else 0),
+           **{ALT_NAME[k]: (len((getattr(D, "alt", None) or {}).get(k, {})), 1 if (getattr(D, "alt", None) or {}).get(k) else 0) for k in ALT_NAME},
            "vaastav": (sum(1 for h in getattr(D, "hist_start", {}).values() if h.get("code") in (getattr(D, "prev_team", None) or {})),
                        2 if getattr(D, "prev_team", None) else 0)}
     if getattr(D, "sp", None):
@@ -5459,6 +5735,13 @@ def sources_html(D):
             rows[-1][0] += f"<span class='s mut'>{FC_CREDIT}</span>"
             if ca:
                 rows[-1][1] += f"<span class='s mut'>modellen körd {esc(sv_dag(ca, True))}</span>"
+        for ak, an in ALT_NAME.items():
+            if key == an and (getattr(D, "alt", None) or {}).get(ak):
+                am = D.alt_meta[ak]
+                ct = parse_time(am.get("created") or "")
+                rows[-1][0] += f"<span class='s mut'>{ALT_CREDIT[ak]}</span>"
+                rows[-1][1] += (f"<span class='s mut'>GW{am['gws'][0]}–{am['gws'][-1]}, "
+                                + (f"prognos från {esc(sv_dag(ct, True))}" if ct else "okänt när prognosen gjordes") + "</span>")
         if key == "StrikerAPI" and getattr(D, "st_credits", None) is not None:
             rows[-1][1] += f"<span class='s mut'>{D.st_credits} krediter kvar den här månaden</span>"
     cal = getattr(D, "calib", None) or {}
@@ -5556,6 +5839,7 @@ def page_data(D, plan, bank, ft):
             inc |= set(st["squad"])
     done = sorted(g for g in D.live_all if g <= D.last_done)[-8:]
     r2 = lambda v: round(v, 2)
+    alts_ = alt_models(D)
     pls = []
     for i in sorted(inc, key=lambda i: -D.xp_h[i]):
         p, ft_ = D.players[i], D.feat[i]
@@ -5606,6 +5890,9 @@ def page_data(D, plan, bank, ft):
         if fcv:       # FPL Cat per omgång: xP, minuter, startchans, P10, P90 (None = okänt)
             row["fc"] = [[fcv[g].get(k) for k in ("xp", "expected_minutes", "start_chance", "xp_q10", "xp_q90")]
                          if g in fcv else None for g in gws]
+        ax = [[None if g not in v.get(i, {}) else round(v[i][g], 1) for g in gws] for _, _, v in alts_]
+        if any(x is not None for a_ in ax for x in a_):
+            row["ax"] = ax
         pls.append(row)
     fx = {}
     for t in D.teams:
@@ -5622,7 +5909,7 @@ def page_data(D, plan, bank, ft):
             "sk": [[n, SRC_SHORT.get(field_info(D).get(k, {}).get("kalla"), "?"),
                     1 if field_info(D).get(k, {}).get("typ") == "beräknad" else 0] for k, n, _ in SS_KEYS],
             "fccr": FC_CREDIT if getattr(D, "fcat_ok", False) else "",
-            "nfl": NEW_LABEL,
+            "nfl": NEW_LABEL, "axn": [nm for _, nm, _ in alts_], "axc": alt_credits(D),
             "fcat": fcat_note(D)}
 
 
@@ -5699,6 +5986,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             lbl, txt, cls = transfer_timing(D, o, i)
             nowh += transfer_board(D, o, i, D.sell)
             nowh += f'<div class="when"><span class="tag {cls}">{esc(lbl)}</span> {esc(txt)}</div>'
+            nowh += opinion_html(D, o, i)
             nowh += why_box(explain_move(D, plan, o, i))
         cells = ""
         if not now["chip"]:
@@ -5714,8 +6002,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                  'Du får ett extra fritt byte nästa omgång.</div>')
         nowh += why_box(explain_step(D, now, alts))
     how = ('På sidan: tryck <b>Uppdatera nu</b> → <b>Run workflow</b> och skriv bytena i rutan <b>byten</b>, '
-           't.ex. <i>Szoboszlai &gt; Ødegaard, Van Hecke &gt; Muharemović</i>. I a-Shell: kör <code>python3 fpl_planer.py</code> '
-           'och svara på frågan om gjorda byten.' if CI else
+           't.ex. <i>Szoboszlai &gt; Ødegaard, Van Hecke &gt; Muharemović</i>.' if CI else
            'Kör <code>python3 fpl_planer.py</code> (utan snabb) och svara på frågan om gjorda byten, '
            't.ex. <i>Szoboszlai &gt; Ødegaard, Van Hecke &gt; Muharemović</i>.')
     nowh += (warn + f'<details class="why"><summary>Har du redan gjort byten?</summary><ul class="in"><li>{how}</li>'
@@ -6069,6 +6356,27 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                       + '<div class="note">Mål, insläppta och nollor: FPL. xG, npxG, skott, stora chanser och touches i boxen: '
                         'FPL-Core-Insights (för och emot). Saknas ett värde i en match räknas den inte in. Sorterat på xG minus xGA. '
                         'Påverkar inte xP: lagstyrkan i modellen räknas som förut.</div></div></details>')
+    alts_ = alt_models(D)
+    if alts_:
+        arw = []
+        for i in sorted(D.squad, key=lambda i: (POS[i], -D.xp[D.gws[0]][i])):
+            cells = [player_cell(D, i), f"<b>{D.xp[D.gws[0]][i]:.1f}</b>"]
+            for _, _, v in alts_:
+                x = v.get(i, {}).get(D.gws[0])
+                cells.append("–" if x is None else f"{x:.1f}")
+            cells.append(f"<b>{sum(D.xp[g][i] for g in D.gws):.1f}</b>")
+            for k_, _, v in alts_:
+                if k_ == "fplcat":
+                    continue
+                c_ = [v.get(i, {}).get(g) for g in D.alt_meta[k_]["gws"]]
+                cells.append("–" if None in c_ else f"{sum(c_):.1f}")
+            arw.append(cells)
+        ah = (["Spelare", f"Egen GW{D.gws[0]}"] + [nm for _, nm, _ in alts_] + [f"Egen GW{D.gws[0]}–{D.gws[-1]}"]
+              + [f"{nm} GW{D.alt_meta[k_]['gws'][0]}–{D.alt_meta[k_]['gws'][-1]}" for k_, nm, _ in alts_ if k_ != "fplcat"])
+        stat_html += ('<details><summary>Din trupp: alla modeller <small>xP</small></summary><div class="in">'
+                      + table(ah, arw, num=tuple(range(1, len(ah))), cls="stick")
+                      + '<div class="note">Först nästa omgång, sedan summan för de omgångar varje modell har (perioderna kan skilja sig). '
+                        f'Andra modeller vägs inte in i egen xP eller i planen. {alt_credits(D)}.</div></div></details>')
     fcd = getattr(D, "fcat", {}) or {}
     if getattr(D, "fcat_ok", False):
         fgws = [g for g in D.gws if g in (D.fcat_meta.get("gws") or [])]
@@ -6193,7 +6501,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
                 f'<div class="r"><div class="odds led {lvl}"><b>{pct(play)}</b></div><div class="s mut">chans att spela</div></div></div>')
     inj_html = (f'<h2>Läkarrummet <small>skador och avstängningar · GW{gw0}</small></h2>'
                 + (f'<div class="card list">{inj}</div>' if inj else '<div class="card mut">Inga skador eller avstängningar i laget.</div>'))
-    tab_ov = (f'<section class="tab" id="ov" aria-label="Översikt">{src_warn}{nowh}{chalk}{cap_html}{chip_soon}{inj_html}</section>')
+    tab_ov = (f'<section class="tab" id="ov" aria-label="Översikt">{src_warn}{nowh}{chalk}{lage_html(D, sim)}{cap_html}{chip_soon}{inj_html}</section>')
 
     # ---------------------------------------------------------------- laget
     tab_lag = (f'<section class="tab" id="lag" aria-label="Laget">{pitch_html}{chalk}'
@@ -6241,7 +6549,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, style_name, alts, sim=
             'räddningar, defensiva bidrag, bonus, kort och skador. Matchdata: <a href="https://github.com/olbauday/FPL-Core-Insights">FPL-Core-Insights</a> '
             '(cupmatcher, straffar, avslut, målvakter). '
             + ('xGChain och xGBuildup: <a href="https://understat.com">Understat</a>. ' if getattr(D, "us_ok", False) else "")
-            + (f'{FC_CREDIT} (visas bredvid egen xP, vägs inte in). ' if getattr(D, "fcat_ok", False) else "")
+            + (f'Andra modeller (visas bredvid egen xP, vägs inte in): {alt_credits(D)}. ' if alt_models(D) else "")
             + (f'Andra modell: <a href="https://github.com/baliddeki/squadpilot-models">SquadPilot-models</a> (genererad {esc(D.sp_gen)}), '
                f'väger {int(getattr(D, "sp_weight", SP_W) * 100)} % i xP, plus matchodds och startchans för nya spelare. ' if getattr(D, "sp", None) else "")
             + (f'Kalibrerad {esc(D.calib.get("created", ""))} på {D.calib.get("n_matches", 0)} matcher '
@@ -6306,6 +6614,7 @@ def source_defaults(D):
     D.us, D.us_ok, D.us_last = {}, False, None
     D.st, D.st_ok, D.st_last, D.st_credits = {}, False, None, None
     D.fcat, D.fcat_ok, D.fcat_meta = {}, False, {}
+    D.alt, D.alt_meta = {}, {}
     D.ref = None
     D.glob_own = {i: f(p.get("selected_by_percent")) / 100 for i, p in D.players.items()}
 
@@ -6363,6 +6672,7 @@ def main():
     D.use_us = bool(cfg.get("understat"))
     D.use_st = bool(cfg.get("striker"))
     D.use_fcat = bool(cfg.get("fplcat", True))
+    D.use_alt = bool(cfg.get("prognoser", True))
     source_defaults(D)
     POS, CLUB = D.pos, D.club
     safe(load_cups, D)
@@ -6370,6 +6680,7 @@ def main():
     safe(load_understat, D)
     safe(load_striker, D)
     safe(load_fplcat, D)
+    safe(load_alt, D)
     safe(build_stats, D)          # efter Understat och StrikerAPI: databasen visar deras värden separat
     safe(load_squadpilot, D)
     focus = focus_league(D, cfg)
@@ -6456,7 +6767,7 @@ def main():
     sim = None
     if D.ref:
         print(f"Simulerar ligan {SIM_RUNS} gånger ...")
-        sim = safe(simulate_league, D, plan)    # ett fel stoppar inte rapporten och syns under Datakällor
+        sim = safe(simulate_league, D, plan, SIM_RUNS, 16, D.plans)    # ett fel stoppar inte rapporten och syns under Datakällor
     D.images = safe(team_images, D) or {}
     D.fonts = safe(font_files) or []
     write_output(D, build_report(D, plan, info, vals, bank, ft, cfg, style_name, alts, sim))
@@ -6488,7 +6799,7 @@ def main():
         print(f"\nKlart på {time.time() - t0:.0f} s. Sida: {os.path.join(SITE, 'index.html')}\n")
     else:
         print(f"\nKlart på {time.time() - t0:.0f} s. Rapport: {REPORT}")
-        print("Öppna den i Filer-appen: På min iPhone > a-Shell > (din mapp) > fpl_rapport.html\n")
+        print("Öppna filen i en webbläsare.\n")
 
 
 if __name__ == "__main__":

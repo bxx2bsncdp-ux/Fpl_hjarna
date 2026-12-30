@@ -163,6 +163,8 @@ Per 90 räknas på källans egna minuter: FPL:s minuter för FPL-fält och Core-
 
 **FPL Cat (4.1):** en andra modells xP visas bredvid egen xP och vägs inte in. Den kan bara vägas in om backtesten visar minst 0,5 % lägre fel på valideringssäsongen.
 
+**Core-prognos och pl-catalogue (4.2):** samma regel som för FPL Cat. De visas bredvid egen xP och vägs inte in.
+
 StrikerAPI (`st_xg`, `st_xa`, valfri) finns bara i fönstret **säsong**, per 90 på StrikerAPI:s egna minuter, och bara för de 100 bästa per fält.
 
 **Källspårning (4.1).** Filen innehåller:

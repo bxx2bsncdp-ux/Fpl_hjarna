@@ -1,3 +1,17 @@
+# Ändringar i 4.2
+
+| Typ | Ändring |
+|---|---|
+| Fel | Bygget kunde krascha när Understat var nere och en äldre kopia fanns (tidpunkten sparades i ett format som inte gick att läsa). |
+| Ändring | FPL Cat: när Pro-provperioden är slut (HTTP 403) visas gratisversionen med en omgång, med en förklaring i källtabellen. |
+| Förbättring | **Två nya öppna prognoser:** Core-prognos (5 omgångar) och pl-catalogue (resten av säsongen). De visas i spelardetaljen, för truppen under Analys och i träffsäkerhetstabellen. De vägs inte in i xP. Fel spelar-ID, fel omgång eller gamla filer upptäcks och syns i källtabellen. |
+| Förbättring | **Andra åsikt om bytet** på Översikt: vad varje annan modell säger att bytet ger, och om de håller med. |
+| Förbättring | **Läget i ligan** på Översikt: plats, avstånd uppåt per omgång, vinstchans och om mer risk lönar sig. Plan A, B och C prövas mot samma simulerade utfall. Ett råd ges bara om skillnaden är större än två standardfel. Spelstilen ändras aldrig automatiskt. |
+| Kontroll | `big_chances_missed` och `core_tackles` är tomma i källans CSV-filer. Kolumnnamnen stämmer, så det finns inget att rätta. |
+| Ändring | De sista a-Shell-texterna är borttagna. `VERSION = "4.2"`. |
+
+Egen xP, vikter och bytesmotorn är oförändrade.
+
 # Ändringar i 4.1.1
 
 Grenen `fix/4.1.1`, tre faser. Planeraren körs bara i GitHub Actions och sidan visas på GitHub Pages.

@@ -12,6 +12,8 @@ Undersökt 2026-12-19. Alla källor som används är gratis. FPL:s API, FPL-Core
 | **vaastav/Fantasy-Premier-League** (GitHub, MIT) | Tidigare säsonger för kalibrering och backtest. Från 4.1.1 också i körningen: förra säsongens klubb per spelare (`players_raw`, `teams`) och lagens mål per match (`fixtures`), för att justera nyförvärvens xG/xA för lagstyrka | Öppet dataset. Förra säsongen sparas för gott | Kalibrering och backtest kan inte köras om. I körningen: nyförvärvens takt justeras inte, och källtabellen visar "Saknas" |
 | **StrikerAPI** (strikerapi.com) | Egen xG och xA (de 100 bästa per fält), visas per källa | Gratisnyckel, 500 krediter per månad; 10 per spelad omgång. Se raden nedan | Används inte. Ingen gammal kopia |
 | **FPL Cat** (fplcat.com) | En andra modells prognoser per spelare och omgång: xP, förväntade minuter, startchans, chans att spela och P10–P90. Med nyckel 6 omgångar, utan nyckel nästa omgång. Dessutom deras prediction record (`/record`) för backtesten | Dokumentationen sparad i [docs/fplcat-api.md](docs/fplcat-api.md). Nyckeln `FPLCAT_API_KEY` (GitHub-hemlighet, aldrig i git eller på sidan). Anropas bara från Python, aldrig från sidan (API:t tillåter inte webbläsare). Cache 15 minuter. **Villkor 1:** sidan på GitHub Pages är publik, så "Projections: FPL Cat model" med en vanlig länk till fplcat.com står i källtabellen, i spelardetaljen, i jämförelsen i Analys och i sidfoten. Rådata säljs eller delas inte vidare | Sparad kopia visas som "Gammal kopia" om den gäller rätt omgång, annars "Saknas". Körningen fortsätter alltid |
+| **Core-prognos** (github.com/cooperoliver-py/FPL-Core-Insights, `predictions/latest.csv`) | En andra modells xP per spelare för 5 omgångar. FPL:s spelar-ID, kontrolleras mot `code` | Ingen nyckel. Ingen licensfil: README (ärvd från originalprojektet) säger att datan får användas fritt och ber om en länk. Uppdateras dagligen | Raden visas som "Saknas" eller "Gammal kopia". Används inte om nästa omgång saknas |
+| **pl-catalogue** (github.com/oladeeayo/pl-catalogue, `gws/xP1.csv`) | En andra modells xP per spelare och match för resten av säsongen. FPL:s spelar-ID, kontrolleras mot namnet | Ingen nyckel. Fritt för icke-kommersiellt bruk med länk och namn. Uppdateras varje vecka | Som ovan |
 | **fplcache** (github.com/Randdalf/fplcache, Unlicense) | FPL:s bootstrap-static fyra gånger per dygn sedan 2021. Backtesten tar den sista kopian före varje deadline (högst 3 dygn gammal): status, chance_of_playing, skadenyhet, lagstyrka och ep_next | Bara backtesten (`tools/fplcache.py`). Datan är FPL:s, sparas i `data/raw` och publiceras inte | Backtesten körs som i 4.0, utan nyheter |
 
 ## Undersökta men inte integrerade
@@ -20,8 +22,9 @@ Undersökt 2026-12-19. Alla källor som används är gratis. FPL:s API, FPL-Core
 |---|---|---|
 | **StrikerAPI** (strikerapi.com) | Kontrollerat på deras egna sidor 2026-12-19. **Gratis:** 500 krediter per månad, ingen kortuppgift, 44 av 45 anrop ingår, historik för de två senaste säsongerna. **Kostnad per anrop:** `get_game` 5 krediter (en match: alla spelares rad med StrikerAPI:s **egen xG och xA** från skottpositioner, skott, skott på mål, skapade chanser, minuter, start), `get_events` 10 (alla skott med position och xG), `get_schedule` 2 (kommande matcher, med deras modells vinstchans och förväntade mål), `get_player_games` 5 per spelare. **Villkor:** personliga projekt är tillåtna, liksom att lagra data, räkna fram egna värden och träna modeller. Inte tillåtet: dela nyckeln, kringgå krediterna, dela rådata vidare som fil eller dataset, skrapa webbplatsen | **Integrerad som valfri källa (steg 2).** `get_game` visade sig sakna xG och xA per spelare (bara per lag), så planeraren använder `get_leaders` för xG och xA: säsongssumma och minuter för de 100 bästa per fält (API:ts gräns, `limit` över 100 ger HTTP 400). Det kostar 2 anrop à 5 krediter per spelad omgång, omkring 40–50 krediter i månaden, och svaret sparas per omgång så att flera körningar inte kostar mer. Spelare utanför topp 100 saknar värde (de får inte 0). Spelarna kopplas till FPL:s ID med namn och lag; StrikerAPI:s lagförkortningar (MNC, NFO) lärs in från spelare med unikt namn, och vid flera möjliga träffar görs ingen koppling. GW16: 142 spelare kopplade. Kräver en egen gratisnyckel (konto på strikerapi.com) och att värden **mcp.strikerapi.com** är tillåten. Nyckeln läses från miljövariabeln `STRIKER_API_KEY` eller GitHub-hemligheten med samma namn, och skrivs aldrig i koden eller på sidan. Rådata hamnar bara i `data/raw`, som inte ligger i det publika repot |
 | **xGstats** (xgstats.com) | En webbplats med tabeller, skyttelistor och skottkartor med xG för Premier League 26/27. Inget öppet API (`/api/` är spärrat i robots.txt) | **Villkoren förbjuder skrapning:** "Any other copying, scraping or republishing of the statistics is not allowed." Integreras inte |
-| **PL Catalogue** | Hittade inget dataset med det namnet. Närmast: datahub.io (Football-Data.co.uk, matchresultat utan xG) och OpenML (äldre spelarbetyg) | Inget som tillför något utöver det som redan finns |
 | **Openplay** | Hittade inget dataset med det namnet. Närmast: StatsBomb Open Data. Där finns Premier League bara för 2015-16, för icke-kommersiellt bruk | Täcker inte aktuell säsong. Kan bli aktuellt för forskning om skottmodeller, men inte för FPL-prognoser |
+| **Onside Arena** (onsidearena.com, 2026-12-30) | Öppen CSV (CC BY 4.0) men bara nästa omgång | Ger inget utöver FPL Cats gratisversion, och villkoren förbjuder skrapning av resten |
+| **FPL Forecast** (zaki2993, 2026-12-30) | Publicerar 5 omgångar per spelare, MIT | Modellen bygger på FotMob, vars villkor förbjuder automatisk hämtning |
 | **Speglingar av Understat på GitHub** | vaastav har Understat till och med 2024-25, men inte 2025-26 eller 2026-27 | Kopior skapar samma beroende som Understat, och licensen är oklar |
 | **FBref, Sofascore, FotMob** | Har egna xG-modeller | Villkoren förbjuder automatisk hämtning. Värdarna är inte tillåtna här |
 
@@ -70,3 +73,20 @@ Projektet lästes i sin helhet 2026-12-19 (commit f270524): `fetch`, `build`, `f
 | Utan dataläckage | Bara data från före deadline, fixturelistan som den såg ut vid deadline, säsonger för träning, validering och sluttest | Samma princip i `tools/backtest.py`. Nu även nyheterna före deadline |
 | Utvärdering | Riktiga poäng för en laglig free hit-trupp per omgång, standardfel i block, BETTER/WORSE/CAN'T TELL, A/A-prov | Bra idé, inte införd ännu: CLAUDE.md:s regel (0,5 % lägre fel på valideringssäsongen) gäller. Kandidat till senare |
 | Trupp | MILP: 100,0, 2-5-5-3, högst 3 per klubb | Planeraren har redan samma regler (`milp_squad`, open-fpl-solver) |
+
+## Jämförelse av de öppna prognoserna (2026-12-30)
+
+11 270 prognoser för nästa omgång i spelade omgångar 2026-27, alla spelare även de med 0 minuter:
+
+| Steg framåt | Core-prognos MAE | pl-catalogue MAE |
+|---|---|---|
+| 1 | 1,119 | 1,204 |
+| 2 | 1,185 | 1,177 |
+| 3 | 1,243 | 1,185 |
+| 5 | 1,293 | 1,183 |
+
+Core-prognosens arkiv är sparat före varje omgång. För pl-catalogue är det **okänt när de äldre prognoserna gjordes**: filen
+byggs om varje vecka, så siffrorna kan vara räknade i efterhand och är inte ett rättvist test för flera steg framåt.
+
+Mot vår egen modell (MAE, samma spelare): GW16 egen 1,811, Core 1,934, pl-catalogue 1,772. GW17 1,714, 1,714, 1,679.
+GW18 1,873, 1,863, 1,862. Tre omgångar är för lite för en slutsats. Ingen av dem vägs in i xP.
