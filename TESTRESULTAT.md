@@ -1,3 +1,17 @@
+# Testresultat 4.2
+
+Körda 2026-12-30/31.
+
+| Test | Resultat |
+|---|---|
+| Enhetstester, `python3 -m unittest discover -s tests` | 119 av 119 OK. Nya: 10 i `tests/test_prognoser.py` |
+| Hel körning med nät, `python3 fpl_planer.py snabb` | OK, 10 s. Core-prognos 692 spelare GW19–23, pl-catalogue 692 spelare GW19–24 |
+| Hel körning mot sparade svar, `FPL_MOCK=data/raw` | OK, 10 s |
+| Ena prognoskällan nere, fel spelar-ID, fel omgång, gammal fil | Källan används inte eller märks som gammal, den andra visas ändå (enhetstester) |
+| Ligasimuleringen med och utan planerna A, B och C | Samma vinstchans och slutplats (oförändrad) |
+| Riskrådet med 8 olika slumpfrön, GW19 | Samma råd i alla 8. Plan C mot plan A: +2,1 till +4,1 procentenheter vinstchans, standardfel cirka 0,7 |
+| Sidan i Playwright, 390 och 320 px, alla fem flikar och spelardetaljen | Inget sidledsspill, inga JavaScript-fel, inga knappar under 44 px, ingen text under 4,5:1 i kontrast |
+
 # Testresultat 4.1.1
 
 Körda 2026-12-19 med Python 3.13 (GitHub Actions använder 3.12). Python 3.9 krävs inte längre.

@@ -1,10 +1,10 @@
-# FPL-planeraren 4.1.1
+# FPL-planeraren 4.2
 
 Privat planerare för Fantasy Premier League. Allt ligger i en fil, `fpl_planer.py`, och den behöver bara Pythons standardbibliotek.
 Planeraren körs bara i GitHub Actions. Resultatet är en statisk HTML-sida med fem flikar som publiceras på GitHub Pages och fungerar offline när den väl är laddad.
 
 - Sidan: https://bxx2bsncdp-ux.github.io/Fpl_hjarna/
-- Ändringar från 3.1 till 4.0, 4.1 och 4.1.1: [ANDRINGAR.md](ANDRINGAR.md)
+- Ändringar från 3.1 till 4.0, 4.1, 4.1.1 och 4.2: [ANDRINGAR.md](ANDRINGAR.md)
 - Datakällor, villkor och FPL Forecast-analysen: [KALLOR.md](KALLOR.md)
 - Testresultat: [TESTRESULTAT.md](TESTRESULTAT.md)
 - All statistik som används, fält för fält: [STATISTIK.md](STATISTIK.md)
@@ -63,6 +63,7 @@ Sidan på GitHub Pages är publik. FPL Cats villkor kräver då texten "Projecti
 | `gjorda_byten` | Byten du gjort i appen inför nästa deadline |
 | `understat` | `true`/`false`: Understat som extra xG-källa |
 | `fplcat` | `true`/`false`: FPL Cat som andra modell (visas bredvid egen xP) |
+| `prognoser` | `true`/`false`: de öppna prognoserna Core-prognos och pl-catalogue (visas bredvid egen xP) |
 | `striker` | `true`/`false`: StrikerAPI som valfri xG-källa. Kräver en gratisnyckel, se nedan |
 | `squadpilot` | Används inte: SquadPilot saknar licens och stängs av i GitHub Actions (se Datakällor) |
 | `vikter` | Vikter för BPS i bonusen, spelarens xGC i nollchansen och Understat i mål-takten |
@@ -90,6 +91,8 @@ Alla källor är gratis och nås från GitHub Actions. FPL:s API, FPL-Core-Insig
 | [Understat](https://understat.com) | xG och npxG (50 % i mål-takten), xGChain och xGBuildup | Högst en gång per omgång. Det finns inget officiellt API. Spelarna kopplas via namn och lag |
 | [StrikerAPI](https://strikerapi.com) (valfri, gratisnyckel) | En andra xG-modell: egen xG och xA för de 100 bästa, bara visning (påverkar inte xP) | Högst en gång per spelad omgång, 10 av 500 gratis krediter i månaden |
 | [FPL Cat](https://fplcat.com) (valfri nyckel) | En andra modell: xP, minuter och startchans för 6 omgångar, visas bredvid (vägs inte in). Projections: [FPL Cat model](https://fplcat.com) | Högst var 15:e minut, bara från Python |
+| [Core-prognos](https://github.com/cooperoliver-py/FPL-Core-Insights) | En andra modell: xP för 5 omgångar, uppdateras dagligen. Ingen nyckel. Visas bredvid (vägs inte in) |
+| [pl-catalogue](https://github.com/oladeeayo/pl-catalogue) | En andra modell: xP för resten av säsongen, uppdateras varje vecka. Ingen nyckel, bara icke-kommersiellt bruk med källhänvisning. Visas bredvid (vägs inte in) |
 | [fplcache](https://github.com/Randdalf/fplcache) (Unlicense) | Bara backtest: FPL:s läge före varje deadline | Vid backtest (`tools/fplcache.py`) |
 | [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League) (MIT) | Kalibrering och backtest. I körningen: förra säsongens klubb och lagens anfallsstyrka, för att justera nyförvärvens xG/xA | Vid kalibrering och backtest. Förra säsongen sparas för gott |
 | SquadPilot | En andra modell, matchodds | **Används inte.** Repot saknar licens, så siffrorna får inte publiceras. Stängs av automatiskt i GitHub Actions |
@@ -140,7 +143,7 @@ Etiketterna Säker, Tak, Säker + tak och Chansning skiljer säkra spelare från
 
     python3 -m unittest discover -s tests -v
 
-109 tester körs utan nätverk, också i arbetsflödet `tester.yml`:
+119 tester körs utan nätverk, också i arbetsflödet `tester.yml`:
 - säljpris, fria byten (även chipveckor och minuspoäng), minuspoängens kostnad, chipfönster, budget och klubbgräns
 - korrekthetsfelen F1–F11 (`tests/test_korrekthet.py`): bank i planerna, dubbelomgångar, avstängningar, regler från API:t
 - laglig elva, automatiska byten och vicekapten

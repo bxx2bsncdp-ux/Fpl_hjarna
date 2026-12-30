@@ -1,10 +1,10 @@
-# Överlämning till en ny chatt (2026-12-19, 4.1.1)
+# Överlämning till en ny chatt (2026-12-31, 4.2)
 
 Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara användaren på svenska.
 
 ## Läget
 
-- **FPL-planeraren 4.1 ligger på `main`** och bygger sidan. **4.1.1** (nyförvärv, småfel, dokumentation) är klar på grenen `fix/4.1.1` och slås ihop med `main` när användaren har godkänt. Vad som ändrats står i ANDRINGAR.md ("Ändringar i 4.1.1" och "Ändringar i 4.1"), testerna i TESTRESULTAT.md, källorna och FPL Forecast-analysen i KALLOR.md, granskningen i GRANSKNING_4.1.md.
+- **FPL-planeraren 4.2 ligger på `main`** och bygger sidan. Vad som ändrats står i ANDRINGAR.md, testerna i TESTRESULTAT.md, källorna i KALLOR.md och granskningen i GRANSKNING_4.1.md.
 - **Repo:** `bxx2bsncdp-ux/Fpl_hjarna` (publikt).
 - **Sida:** https://bxx2bsncdp-ux.github.io/Fpl_hjarna/ (byggs av `fpl.yml` fyra gånger per dygn från `main`).
 - **Användaren:** lag-ID står i `fpl_installningar.json`. Huvudliga **ÅsaFPL** (626946). Andra ligor: BaraBen (171609) och HedinJudas (597948).
@@ -13,13 +13,16 @@ Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara an
 ## Öppet
 
 1. **4.1 är sammanslagen med `main`** (c5d975f).
-2. **Hemligheterna `FPLCAT_API_KEY` och `STRIKER_API_KEY`** ligger som Repository secrets (inte i en miljö) och når fram: FPL Cat ger 6 omgångar, StrikerAPI drar 10 krediter per spelad omgång. Lokalt ligger nycklarna i `.env.local` och `.striker_nyckel` (ignoreras av git). Miljön `github-pages` används för publiceringen och får inte tas bort.
+2. **Hemligheterna `FPLCAT_API_KEY` och `STRIKER_API_KEY`** ligger som Repository secrets (inte i en miljö) och når fram: FPL Cats Pro-provperiod gick ut 2026-12-29, så nyckeln ger nu gratisversionen (1 omgång). Med Pro ger samma nyckel 6 omgångar igen. StrikerAPI drar 10 krediter per spelad omgång. Lokalt ligger nycklarna i `.env.local` och `.striker_nyckel` (ignoreras av git). Miljön `github-pages` används för publiceringen och får inte tas bort.
 3. **FPL Cat:s villkor:** sidan är publik, så "Projections: FPL Cat model" med en vanlig länk till fplcat.com måste stå där siffrorna visas (källtabellen, spelardetaljen, Analys, sidfoten). Ber användaren om att ta bort den: påminn först om att det är ett villkor.
 4. **FPL Cat i xP:** på GW6–10 2026-27 hade FPL Cat lägre fel än vår modell (MSE 5,73 mot 5,86). En blandning kan inte prövas enligt regeln förrän det finns FPL Cat-data för en valideringssäsong. Följ upp med `/record` och de sparade prognoserna (`fplcat` i `xp_gw*.json`).
 5. **Märkningen `v4.0`** fanns inte på GitHub senast. Kontrollera med `git ls-remote --tags origin`.
 6. **Understat** svarar "We will come back soon". Planeraren fortsätter utan och visar det.
 7. **Kvarvarande modellbegränsningar** (BACKTEST.md): spelare från £7,5 underskattas (bias +0,4–0,5 p på 2025-26), taket (P90) är för lågt (7,4 % över P90 mot väntat 6,0 % på 2025-26), EP_BLEND och WC-värdet är antaganden. Nyförvärv (M1) är åtgärdat i 4.1.1, men parametrarna NEW_K, NEW_LOW, NEW_SHRINK och NEW_TEAM_EXP är antaganden.
 8. **Idéer från FPL Forecast** som inte är införda: utvärdering med en free hit-trupps riktiga poäng och standardfel i block (BETTER/WORSE/CAN'T TELL).
+
+9. **Core-prognos och pl-catalogue** (4.2) drivs av privatpersoner och kan försvinna. Prognoserna sparas per omgång (`prog_core`, `prog_plcat` i `xp_gw*.json`) och jämförs under Analys, Modellen. De får inte vägas in i xP förrän backtestregeln går att pröva.
+10. **Riskrådet** (4.2, `risk_call`) bygger på ligasimuleringen utan rivalernas byten och chips. `RISK_MIN_PCT` är ett antagande.
 
 ## Bra att veta
 
@@ -39,14 +42,15 @@ Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara an
 | Valfria källor | `load_cups`, `load_core`, `build_stats`, `load_understat`, `load_squadpilot` |
 | Modell | `team_ratings`, `player_features`, `fixture_dist`, `project`, `uncertainty` |
 | Nyförvärv | `join_gws`, `load_history`, `hist_entry`, `load_prev_teams`, `new_team_factors` |
-| Liga | `load_rivals`, `simulate_league` |
+| Andra modeller | `load_fplcat`, `load_alt`, `alt_models`, `second_opinion` |
+| Liga | `load_rivals`, `simulate_league`, `risk_call`, `lage_html` |
 | Byten och chips | `simulate`, `autosub_exact`, `captain_exact`, `plan_variants`, `run_solver` (open-fpl-solver), `chip_values`, `assign_chips` |
 | Sidan | `CSS`, `JS` (flikar, spelardetalj, Transfers, Spelare), `page_data` (JSON), `build_report`, `stat_rows`, `sources_html` |
 | Körning | `main` |
 
 ## Kommandon
 
-    python3 -m unittest discover -s tests          # 109 tester
+    python3 -m unittest discover -s tests          # 119 tester
     python3 fpl_planer.py snabb                    # hel körning (hämtar data)
     FPL_MOCK=data/raw python3 fpl_planer.py snabb  # mot sparade API-svar
     python3 tools/kalibrera.py                     # kalibrering
