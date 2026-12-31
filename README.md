@@ -1,10 +1,10 @@
-# FPL-planeraren 4.3
+# FPL-planeraren 5.0
 
 Privat planerare för Fantasy Premier League. Allt ligger i en fil, `fpl_planer.py`, och den behöver bara Pythons standardbibliotek.
 Planeraren körs bara i GitHub Actions. Resultatet är en statisk HTML-sida med fem flikar som publiceras på GitHub Pages och fungerar offline när den väl är laddad.
 
 - Sidan: https://bxx2bsncdp-ux.github.io/Fpl_hjarna/
-- Ändringar från 3.1 till 4.0, 4.1, 4.1.1, 4.2 och 4.3: [ANDRINGAR.md](ANDRINGAR.md)
+- Ändringar från 3.1 till 4.0, 4.1, 4.1.1, 4.2, 4.3 och 5.0: [ANDRINGAR.md](ANDRINGAR.md)
 - Datakällor, villkor och FPL Forecast-analysen: [KALLOR.md](KALLOR.md)
 - Testresultat: [TESTRESULTAT.md](TESTRESULTAT.md)
 - All statistik som används, fält för fält: [STATISTIK.md](STATISTIK.md)
@@ -69,16 +69,19 @@ Sidan på GitHub Pages är publik. FPL Cats villkor kräver då texten "Projecti
 | `vikter` | Vikter för BPS i bonusen, spelarens xGC i nollchansen och Understat i mål-takten |
 | `urls` | Adresserna till alla källor |
 
-## Sidan (fem flikar)
+## Sidan (fyra flikar)
 
-- **Översikt:** deadline, lagets xP, bank, fria byten, veckans byten, kapten och vice, chip den här veckan, skador och avstängningar. Om en datakälla fallerade syns en varning här.
-- **Laget:** planen med tröjor, med förväntade minuter och xP under namnet. Bänken visas i inbytesordning (B1 först). Fliken visar också varningar, var poängen kommer ifrån, planen för 6–8 omgångar och dina spelares matcher. Tryck på en spelare för detaljer.
-- **Transfers:** sälj och köp själv. Bank, klubbgräns, minuspoäng och xP per omgång räknas direkt i sidan. Du kan jämföra med modellens förslag och med planerna A (högst xP), B (riskjusterad) och C (uppsida i ligan). Här finns också priser och en logg över dina gjorda byten.
-- **Spelare:** sök och filtrera på position, lag, maxpris och ägande. Sortera på xP, xGI/90, xP/£, minuter, form, matcher eller ägande. Jämför 2–4 spelare med diagram.
-- **Analys:** ligan, chips, difs, lag- och matchstatistik, modellens träffsäkerhet, backtest och en tabell över datakällorna med status och tid för senaste hämtning.
+- **Mitt lag** (startsidan): planen med tröjor, motståndare och xP, minuter eller pris. Tryck på en spelare för att byta kapten, vicekapten, elva eller bänkordning. Sidan visar vad ändringen gör med lagets xP, och "Återställ" tar tillbaka förslaget. Under planen: veckans byte, risknivå, kapten, varningar, var poängen kommer ifrån och matcherna.
+- **Transfers:** veckans drag med skillnad per omgång, Godkänn och Avvisa, "Byta nu eller spara?", risknivå, chip, planen framåt, verktyget för egna byten, prisläget och dina gjorda byten. Avvisar du bytet visar Mitt lag laget utan det.
+- **Spelare:** sök, sortera och filtrera på position, lag, pris, ägande, form, xP och matcher. Jämför 2–4 spelare. Tryck på ett namn för hela profilen.
+- **Analys:** säsongen mot snittet, läget i ligan, dina ligor, chips (spela eller vänta), difs, lag, matcher, hur råden gått, modellens träffsäkerhet och datakällorna.
+- **Deadlinekoll** (uppe till höger): elva, kapten, byte, chip och bänk att godkänna, plus skador, bank och hur färsk datan är.
+- **Coachen** (blå knappen): svarar på frågor om kapten, byten, chips, ligan, skador, elvan och enskilda spelare utifrån sidans egna siffror. Den svarar bara när du frågar. "Kopiera frågan och mitt lag till Claude" lägger allt i urklipp; inget skickas från sidan.
+
+Egna ändringar, godkännanden och risknivån sparas i webbläsaren, per omgång. Byten görs alltid på FPL:s egen sida.
 
 Spelardatan ligger som JSON i sidan, så allt interaktivt görs i JavaScript utan server och utan externa bibliotek.
-Utan JavaScript visas alla flikar under varandra och spelarna som tabeller. Sidans storlek står längst ner. Publicerad är sidan omkring 410 kB.
+Utan JavaScript visas alla flikar under varandra och spelarna som tabeller. Sidans storlek står längst ner. Publicerad är sidan omkring 790 kB (cirka 150 kB komprimerad), utan bilder och typsnitt.
 
 ## Datakällor
 
@@ -143,7 +146,7 @@ Etiketterna Säker, Tak, Säker + tak och Chansning skiljer säkra spelare från
 
     python3 -m unittest discover -s tests -v
 
-123 tester körs utan nätverk, också i arbetsflödet `tester.yml`:
+132 tester körs utan nätverk, också i arbetsflödet `tester.yml`:
 - säljpris, fria byten (även chipveckor och minuspoäng), minuspoängens kostnad, chipfönster, budget och klubbgräns
 - korrekthetsfelen F1–F11 (`tests/test_korrekthet.py`): bank i planerna, dubbelomgångar, avstängningar, regler från API:t
 - laglig elva, automatiska byten och vicekapten

@@ -1,10 +1,10 @@
-# Överlämning till en ny chatt (2026-12-31, 4.3)
+# Överlämning till en ny chatt (2026-12-31, 5.0)
 
 Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara användaren på svenska.
 
 ## Läget
 
-- **FPL-planeraren 4.3 ligger på `main`** och bygger sidan. Vad som ändrats står i ANDRINGAR.md, testerna i TESTRESULTAT.md, källorna i KALLOR.md och granskningen i GRANSKNING_4.1.md.
+- **FPL-planeraren 5.0** är byggd på grenen `ui/ny-app`. 4.3 ligger på `main` och bygger sidan tills grenen slås ihop. Vad som ändrats står i ANDRINGAR.md, testerna i TESTRESULTAT.md, källorna i KALLOR.md och granskningen i GRANSKNING_4.1.md.
 - **Repo:** `bxx2bsncdp-ux/Fpl_hjarna` (publikt).
 - **Sida:** https://bxx2bsncdp-ux.github.io/Fpl_hjarna/ (byggs av `fpl.yml` fyra gånger per dygn från `main`).
 - **Användaren:** lag-ID står i `fpl_installningar.json`. Huvudliga **ÅsaFPL** (626946). Andra ligor: BaraBen (171609) och HedinJudas (597948).
@@ -51,7 +51,7 @@ Läs först **CLAUDE.md** (regler), sedan den här filen och README.md. Svara an
 
 ## Kommandon
 
-    python3 -m unittest discover -s tests          # 123 tester
+    python3 -m unittest discover -s tests          # 132 tester
     python3 fpl_planer.py snabb                    # hel körning (hämtar data)
     FPL_MOCK=data/raw python3 fpl_planer.py snabb  # mot sparade API-svar
     python3 tools/samlad.py                        # vikter för den samlade prognosen

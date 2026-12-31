@@ -1,3 +1,20 @@
+# Ändringar i 5.0
+
+Ny app runt samma beräkningar. xP, vikter, bytesmotor, chipregler, budget och datakällor är oförändrade: samma data ger samma planer som 4.3.
+
+| Typ | Ändring |
+|---|---|
+| Design | Ny grund: ett typsnitt (Archivo), lugnare färger, smal topprad och fyra flikar. Appen öppnas på **Mitt lag** med hela planen och bänken på en skärm. Egen layout för platta och dator |
+| Nytt | **Egna ändringar** av kapten, vicekapten, elva och bänkordning, med skillnaden i xP. Förslaget skrivs aldrig över |
+| Nytt | **Deadlinekoll:** fem punkter att godkänna, plus skador, bank och datans ålder. Ändras förslaget behövs ett nytt godkännande |
+| Nytt | **Coachen:** svarar från sidans siffror med vinst, säkerhet, risk och alternativ. Regelbaserad, ingen extern tjänst |
+| Nytt | **Byta nu eller spara?** Samma sökning med och utan byte i första omgången (`simulate(..., hold=True)`). Påverkar inte planen |
+| Nytt | Godkänn och avvisa byten, filter på form, xP och matcher, chips omgång för omgång, säsongen mot snittet och dina ligor |
+| Nytt | **Råden sparas** per omgång (`rad` i `prognoser/xp_gw*.json`) och jämförs med utfallet under Analys → Modellen |
+| Förtydligande | Vinstchansen visas som "med den planen" eller "utan byten". Förut stod två olika tal utan förklaring |
+
+Begränsningar: tidigare råd om byten och chips finns inte sparade och kan inte utvärderas. Godkännanden finns bara i den webbläsare där de gjordes. Säkerheten i coachens svar (hög, medel, låg) är en enkel regel (hur många modeller som håller med och hur stor skillnaden är), inte en uppmätt sannolikhet.
+
 # Ändringar i 4.3
 
 | Typ | Ändring |
