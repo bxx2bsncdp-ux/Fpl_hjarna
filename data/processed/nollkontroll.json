@@ -16,9 +16,9 @@
    "matcher": 18,
    "faktiska": 7,
    "modell_lag": 3.1,
-   "modell_mv": 3.0,
+   "modell_mv": 2.9,
    "mv": "Leno",
-   "skillnad": -4.0
+   "skillnad": -4.1
   },
   {
    "lag": "BOU",
