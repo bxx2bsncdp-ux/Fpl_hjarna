@@ -15,10 +15,10 @@
    "lag": "FUL",
    "matcher": 18,
    "faktiska": 7,
-   "modell_lag": 3.0,
-   "modell_mv": 2.9,
+   "modell_lag": 3.1,
+   "modell_mv": 3.0,
    "mv": "Leno",
-   "skillnad": -4.1
+   "skillnad": -4.0
   },
   {
    "lag": "BOU",
@@ -69,19 +69,19 @@
    "lag": "IPS",
    "matcher": 18,
    "faktiska": 1,
-   "modell_lag": 3.2,
-   "modell_mv": 3.3,
+   "modell_lag": 3.1,
+   "modell_mv": 3.2,
    "mv": "Walton",
-   "skillnad": 2.3
+   "skillnad": 2.2
   },
   {
    "lag": "AVL",
    "matcher": 18,
    "faktiska": 7,
    "modell_lag": 4.6,
-   "modell_mv": 4.8,
+   "modell_mv": 4.9,
    "mv": "Suzuki",
-   "skillnad": -2.2
+   "skillnad": -2.1
   },
   {
    "lag": "LIV",
@@ -105,7 +105,7 @@
    "lag": "MUN",
    "matcher": 18,
    "faktiska": 3,
-   "modell_lag": 3.3,
+   "modell_lag": 3.4,
    "modell_mv": 4.0,
    "mv": "Lammens",
    "skillnad": 1.0
