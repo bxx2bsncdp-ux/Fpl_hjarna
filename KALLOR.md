@@ -74,19 +74,16 @@ Projektet lästes i sin helhet 2026-12-19 (commit f270524): `fetch`, `build`, `f
 | Utvärdering | Riktiga poäng för en laglig free hit-trupp per omgång, standardfel i block, BETTER/WORSE/CAN'T TELL, A/A-prov | Bra idé, inte införd ännu: CLAUDE.md:s regel (0,5 % lägre fel på valideringssäsongen) gäller. Kandidat till senare |
 | Trupp | MILP: 100,0, 2-5-5-3, högst 3 per klubb | Planeraren har redan samma regler (`milp_squad`, open-fpl-solver) |
 
-## Jämförelse av de öppna prognoserna (2026-12-30)
+## Jämförelse av de öppna prognoserna (2026-12-31)
 
-11 270 prognoser för nästa omgång i spelade omgångar 2026-27, alla spelare även de med 0 minuter:
+Mätt med `tools/samlad.py`. pl-catalogues prognoser är tagna ur git-historiken, så de är exakt de som var publicerade före varje deadline.
 
-| Steg framåt | Core-prognos MAE | pl-catalogue MAE |
-|---|---|---|
-| 1 | 1,119 | 1,204 |
-| 2 | 1,185 | 1,177 |
-| 3 | 1,243 | 1,185 |
-| 5 | 1,293 | 1,183 |
+| Omgångar framåt | Vikter (egen / Core / pl-cat. / FPL Cat) | Prov på | MSE egen | MSE samlad | Skillnad |
+|---|---|---|---|---|---|
+| 1 | 0,30 / 0,20 / 0 / 0,50 | GW12–15 | 5,933 | 5,794 | −2,4 % |
+| 1, utan FPL Cat | 0,45 / 0,55 / 0 | GW13–17 | 5,609 | 5,467 | −2,5 % |
+| 2 | 0,55 / 0,45 / 0 | GW14–17 | 6,142 | 6,078 | −1,1 % |
+| 3 | 0,55 / 0,25 / 0,20 | GW14–17 | 6,368 | 6,288 | −1,2 % |
+| 5 | 0,45 / 0,20 / 0,35 | GW15–17 | 6,603 | 6,444 | −2,4 % |
 
-Core-prognosens arkiv är sparat före varje omgång. För pl-catalogue är det **okänt när de äldre prognoserna gjordes**: filen
-byggs om varje vecka, så siffrorna kan vara räknade i efterhand och är inte ett rättvist test för flera steg framåt.
-
-Mot vår egen modell (MAE, samma spelare): GW16 egen 1,811, Core 1,934, pl-catalogue 1,772. GW17 1,714, 1,714, 1,679.
-GW18 1,873, 1,863, 1,862. Tre omgångar är för lite för en slutsats. Ingen av dem vägs in i xP.
+Alla vägs in i samlad xP från 4.3. FPL Cats villkor tillåter det så länge "Projections: FPL Cat model" med länken visas.

@@ -1,3 +1,15 @@
+# Testresultat 4.3 (2026-12-31)
+
+| Test | Resultat |
+|---|---|
+| `python3 -m unittest discover -s tests` | 123 av 123 godkända |
+| Körning med nätet | Klar på 10 s lokalt. Understat nere, StrikerAPI utan giltig nyckel lokalt: båda visas som saknade och planen räknas ändå |
+| Körning med sparad data (`FPL_MOCK`) | Klar, egen modell används för de källor som saknas |
+| Sidan i 390 och 320 px, alla fem flikar | Inget sidledsspill, inga JavaScript-fel, knappar minst 44 px, kontrast minst 4,5:1 |
+| Riskväljaren | Byter veckans drag, kapten, lag, plan och "Modellens förslag". Valet finns kvar efter omladdning. Utan JavaScript visas bara den förvalda nivån |
+| Riskrådet med 6 olika slumpfrön | Samma råd (Chans) alla gånger: +2,9 till +4,2 procentenheter vinstchans mot Balans |
+| Samlad prognos | Lägre fel än egen modell på alla fyra mätta avstånd, se ANDRINGAR.md |
+
 # Testresultat 4.2
 
 Körda 2026-12-30/31.

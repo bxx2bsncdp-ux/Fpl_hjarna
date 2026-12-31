@@ -85,8 +85,9 @@ class Prognoser(unittest.TestCase):
         D = self.load(core(), PLCAT)
         ops = {n: (round(d, 2), a, b) for n, d, a, b in m.second_opinion(D, 1, 2)}
         self.assertEqual(ops, {"Core-prognos": (1.0, 19, 19), "pl-catalogue": (2.0, 20, 20)})
-        self.assertIn("håller med", m.opinion_html(D, 1, 2))
-        self.assertIn("håller inte med", m.opinion_html(D, 2, 1))
+        self.assertIn("2 av 2 modeller håller med", m.opinion_html(D, 1, 2))
+        self.assertIn("0 av 2 modeller håller med", m.opinion_html(D, 2, 1))
+        self.assertIn("+1,0", m.opinion_text(D, 1, 2)[0])
         self.assertEqual(m.opinion_html(data(alt={}), 1, 2), "")
 
     def test_kallhanvisning(self):
@@ -95,22 +96,68 @@ class Prognoser(unittest.TestCase):
             self.assertIn(x, m.alt_credits(D))
 
 
+class Samlad(unittest.TestCase):
+    def data(self, **kw):
+        D = data(gws=[19, 20], club={1: 1, 2: 1, 3: 2}, fix={1: {19: [1], 20: [1]}, 2: {19: [], 20: [1]}},
+                 players={1: {}, 2: {}, 3: {}}, xp={19: {1: 4.0, 2: 2.0, 3: 0.0}, 20: {1: 4.0, 2: 2.0, 3: 3.0}},
+                 parts={19: {1: {"_avail": 1.0}, 2: {"_avail": 0.0}}, 20: {}},
+                 alt={"core": {1: {19: 6.0, 20: 6.0}, 2: {19: 5.0}, 3: {19: 5.0}}})
+        D.__dict__.update(kw)
+        m.SOURCES.clear()
+        return D
+
+    def test_vikterna_ar_rimliga(self):
+        for step, tab in m.BLEND.items():
+            for have, w in tab.items():
+                self.assertEqual(set(have), set(w))
+                self.assertTrue(0 < sum(w.values()) < 1, step)       # egen modell finns alltid med
+        self.assertEqual(m.blend_w(9, ["core"]), m.BLEND[5][("core",)])
+        self.assertEqual(m.blend_w(1, []), {})
+        self.assertEqual(m.blend_w(1, ["core", "plcat"]), m.BLEND[1][("core",)])
+
+    def test_vags_ihop_men_aldrig_for_den_som_inte_kan_spela(self):
+        D = self.data()
+        m.blend_models(D)
+        self.assertAlmostEqual(D.xp[19][1], 0.45 * 4 + 0.55 * 6)
+        self.assertAlmostEqual(D.xp[20][1], 0.55 * 4 + 0.45 * 6)
+        self.assertEqual(D.xp[19][2], 2.0)      # tillgänglighet 0: de andra modellerna används inte
+        self.assertEqual(D.xp[19][3], 0.0)      # ingen match
+        self.assertEqual(D.xp[20][3], 3.0)      # ingen annan prognos: egen modell
+        self.assertEqual(D.xp_ours[19][1], 4.0)
+        self.assertAlmostEqual(D.xp_h[1], D.xp[19][1] + D.xp[20][1])
+
+    def test_gammal_kalla_vags_inte_in(self):
+        D = self.data()
+        m.src_log("Core-prognos", "gammal", 1)
+        m.blend_models(D)
+        self.assertEqual(D.xp[19][1], 4.0)
+        m.SOURCES.clear()
+
+
 class Risk(unittest.TestCase):
     def res(self, a, c, runs=1000):
         mk = lambda n: {"v": [i < n for i in range(runs)], "t": [i < 3 * n for i in range(runs)], "p": 0}
         return {"A": mk(a), "C": mk(c)}
 
     def test_tydlig_skillnad(self):
-        self.assertEqual(m.risk_call(self.res(50, 90), 1000)["val"], "risk")
-        self.assertEqual(m.risk_call(self.res(90, 50), 1000)["val"], "lugn")
+        self.assertEqual(m.risk_call(self.res(50, 90), 1000)["val"], "C")
+        self.assertEqual(m.risk_call(self.res(90, 50), 1000)["val"], "A")
+        r = self.res(50, 50)
+        r["B"] = self.res(90, 0)["A"]
+        self.assertEqual(m.risk_call(r, 1000)["val"], "B")
 
     def test_slump_ger_inget_rad(self):
-        self.assertEqual(m.risk_call(self.res(50, 52), 1000)["val"], "lika")
-        self.assertEqual(m.risk_call(self.res(50, 50), 1000)["val"], "lika")
+        self.assertEqual(m.risk_call(self.res(50, 52), 1000)["val"], "A")
+        self.assertEqual(m.risk_call(self.res(50, 50), 1000)["val"], "A")
 
     def test_topp3_nar_vinst_ar_for_osannolik(self):
         self.assertEqual(m.risk_call(self.res(2, 5), 1000)["mal"], "sluta topp 3")
         self.assertIsNone(m.risk_call({"A": {}}, 1000))
+
+    def test_bara_vald_niva_visas_utan_javascript(self):
+        self.assertEqual(m.by_level({"A": "x", "C": "y"}), '<div class="rk rk-A">x</div><div class="rk rk-C">y</div>')
+        self.assertIn(".rk{display:none}.risk-A .rk-A", m.CSS)
+        self.assertEqual(set(m.LEVELS), set(m.PLAN_INFO))
 
 
 if __name__ == "__main__":
