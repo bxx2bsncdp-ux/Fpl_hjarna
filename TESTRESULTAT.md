@@ -1,3 +1,12 @@
+# Testresultat 5.1 (2026-12-31)
+
+| Test | Resultat |
+|---|---|
+| `python3 -m unittest discover -s tests` | 140 av 140 godkända. 8 nya för strategier, egna lag, eget val av byte och följdfrågor |
+| 5.0 och 5.1 på samma sparade data | Samma byten, kaptener, chips och poäng i alla tre nivåer |
+| Playwright i 390, 320, 820 och 1440 px | Alla flikar, coachen, formation, egen version, transferval, diagram och spelarprofil. Inget sidledsspill, inga JavaScript-fel |
+| Inte provat | Riktig iPhone |
+
 # Testresultat 5.0 (2026-12-31)
 
 | Test | Resultat |

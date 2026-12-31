@@ -1,10 +1,10 @@
-# FPL-planeraren 5.0
+# FPL-planeraren 5.1
 
 Privat planerare för Fantasy Premier League. Allt ligger i en fil, `fpl_planer.py`, och den behöver bara Pythons standardbibliotek.
 Planeraren körs bara i GitHub Actions. Resultatet är en statisk HTML-sida med fem flikar som publiceras på GitHub Pages och fungerar offline när den väl är laddad.
 
 - Sidan: https://bxx2bsncdp-ux.github.io/Fpl_hjarna/
-- Ändringar från 3.1 till 4.0, 4.1, 4.1.1, 4.2, 4.3 och 5.0: [ANDRINGAR.md](ANDRINGAR.md)
+- Ändringar från 3.1 till 4.0, 4.1, 4.1.1, 4.2, 4.3, 5.0 och 5.1: [ANDRINGAR.md](ANDRINGAR.md)
 - Datakällor, villkor och FPL Forecast-analysen: [KALLOR.md](KALLOR.md)
 - Testresultat: [TESTRESULTAT.md](TESTRESULTAT.md)
 - All statistik som används, fält för fält: [STATISTIK.md](STATISTIK.md)
@@ -146,7 +146,7 @@ Etiketterna Säker, Tak, Säker + tak och Chansning skiljer säkra spelare från
 
     python3 -m unittest discover -s tests -v
 
-132 tester körs utan nätverk, också i arbetsflödet `tester.yml`:
+140 tester körs utan nätverk, också i arbetsflödet `tester.yml`:
 - säljpris, fria byten (även chipveckor och minuspoäng), minuspoängens kostnad, chipfönster, budget och klubbgräns
 - korrekthetsfelen F1–F11 (`tests/test_korrekthet.py`): bank i planerna, dubbelomgångar, avstängningar, regler från API:t
 - laglig elva, automatiska byten och vicekapten
