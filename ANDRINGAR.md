@@ -1,3 +1,27 @@
+# Ändringar i 4.3
+
+| Typ | Ändring |
+|---|---|
+| Modell | **Samlad xP:** egen modell, Core-prognos, pl-catalogue och FPL Cat vägs ihop och styr byten, kapten, elva, chips och ligasimulering. Varje modell visas fortfarande för sig. Saknas en källa används vikterna för de som finns. En gammal kopia vägs inte in, och en spelare som inte kan spela får aldrig xP från en äldre prognos. |
+| Förbättring | **Risknivå på sidan:** Säker, Balans eller Chans väljs i toppen och ändrar veckans drag, kapten, laget, planen och "Modellens förslag". Valet sparas i webbläsaren till nästa omgång. Nivån med störst chans i ligan märks "råd" om skillnaden är större än slumpen. |
+| Ändring | Chans tar högst ett extra byte (−4) per omgång. Förut kunde den föreslå −12. |
+| Förbättring | **Enklare sida:** Översikt är en tredjedel kortare, förklaringar och siffror per modell ligger under "Därför", Analys visar en del i taget, valfria källor som saknas nämns med en rad längst ner. "Läkarrummet" visar bara spelare som riskerar att missa omgången. Straffskyttar listas inte längre som varningar. |
+| Fel | Sidan kunde krascha om ett gjort byte inte kändes igen (en variabel skrevs över). |
+| Borttaget | Tabellen "Din trupp: egen modell mot FPL Cat". Samma siffror finns i "Din trupp: alla modeller". |
+
+Mätningen (`tools/samlad.py`), med prognoserna som de såg ut före varje deadline. Vikterna valdes på tidigare omgångar än de prövades på:
+
+| Omgångar framåt | Vikter (egen / Core / pl-cat. / FPL Cat) | Prov på | MSE egen | MSE samlad | Skillnad |
+|---|---|---|---|---|---|
+| 1 | 0,30 / 0,20 / 0 / 0,50 | GW12–15 | 5,933 | 5,794 | −2,4 % |
+| 1, utan FPL Cat | 0,45 / 0,55 / 0 | GW13–17 | 5,609 | 5,467 | −2,5 % |
+| 2 | 0,55 / 0,45 / 0 | GW14–17 | 6,142 | 6,078 | −1,1 % |
+| 3 | 0,55 / 0,25 / 0,20 | GW14–17 | 6,368 | 6,288 | −1,2 % |
+| 5 | 0,45 / 0,20 / 0,35 | GW15–17 | 6,603 | 6,444 | −2,4 % |
+
+Gränsen i reglerna är 0,5 % på 2025-26. De öppna prognoserna finns inte för den säsongen, så provet är gjort på 2026-27 med få omgångar.
+Steg 4 och 6 är inte mätta: 4 är mitt emellan 3 och 5, 6 är som 5. Golv, tak, minuter och startchans kommer fortfarande från egen modell.
+
 # Ändringar i 4.2
 
 | Typ | Ändring |

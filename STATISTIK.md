@@ -161,9 +161,17 @@ Per 90 räknas på källans egna minuter: FPL:s minuter för FPL-fält och Core-
 
 `NEW_K`, `NEW_LOW`, `NEW_SHRINK`, `NEW_TEAM_EXP` och `NEW_N90` är antaganden. `NEW_LOW_COST` valdes på träningssäsongerna. Backtest (BACKTEST.md del 6): valideringsfelet 2025-26 −0,13 %, nyförvärv −1,4 %.
 
-**FPL Cat (4.1):** en andra modells xP visas bredvid egen xP och vägs inte in. Den kan bara vägas in om backtesten visar minst 0,5 % lägre fel på valideringssäsongen.
+**Samlad xP (4.3):** egen modell vägs ihop med Core-prognos, pl-catalogue och FPL Cat (`BLEND`, `blend_models`). Vikterna beror på hur många omgångar framåt det gäller och vilka källor som finns:
 
-**Core-prognos och pl-catalogue (4.2):** samma regel som för FPL Cat. De visas bredvid egen xP och vägs inte in.
+| Omgångar framåt | Vikter (egen / Core / pl-cat. / FPL Cat) | Prov på | MSE egen | MSE samlad | Skillnad |
+|---|---|---|---|---|---|
+| 1 | 0,30 / 0,20 / 0 / 0,50 | GW12–15 | 5,933 | 5,794 | −2,4 % |
+| 1, utan FPL Cat | 0,45 / 0,55 / 0 | GW13–17 | 5,609 | 5,467 | −2,5 % |
+| 2 | 0,55 / 0,45 / 0 | GW14–17 | 6,142 | 6,078 | −1,1 % |
+| 3 | 0,55 / 0,25 / 0,20 | GW14–17 | 6,368 | 6,288 | −1,2 % |
+| 5 | 0,45 / 0,20 / 0,35 | GW15–17 | 6,603 | 6,444 | −2,4 % |
+
+Mät om med `python3 tools/samlad.py`.
 
 StrikerAPI (`st_xg`, `st_xa`, valfri) finns bara i fönstret **säsong**, per 90 på StrikerAPI:s egna minuter, och bara för de 100 bästa per fält.
 
