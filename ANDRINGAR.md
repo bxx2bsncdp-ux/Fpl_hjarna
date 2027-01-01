@@ -1,3 +1,36 @@
+# Ändringar i 5.1
+
+Förbättrat gränssnitt på samma grund. xP, vikter, bytesmotor, chipregler, budget och datakällor är oförändrade: samma data ger samma planer som 5.0.
+
+| Typ | Ändring |
+|---|---|
+| Mitt lag | "Viktigast nu" direkt efter planen: varningar, byte, kapten och chip, alla går att trycka på. Övriga detaljer är hopfällda |
+| Spelarkort | xP störst med minuter bredvid, färgprick för matchens svårighet, "!" för tveksam och "×" för trolig frånvaro. Långa namn görs smalare i stället för att kapas |
+| Egen version | Knappar för att växla mellan förslaget och din version, lista över ändringar, skillnad i xP och risk (chansen att minst en i elvan inte spelar). Formation går att välja |
+| Transfers | Huvudförslaget först och två andra vägar, räknade med samma snabbsökning (`strategies`, `simulate(..., first=...)`). Ett alternativ kan väljas, och då visas laget med det. Vinsten visas på fem omgångar utan nedräkning av senare omgångar, så talet skiljer från 5.0 |
+| Analys | Ny del "Säsongen": poäng mot snittet, ranking, kaptener, byten, använda chips och spelarnas poäng. Väntat mot utfall och prognosernas miss som diagram |
+| Coachen | Svar som kort med tal, säkerhet, risk och alternativ. Följdfrågor, tryckbara spelare och knappar till rätt del av appen |
+| Spelarprofil | Sammanfattning överst, "Varför det här värdet" och xP uppdelat på mål, assist, nolla med mera. Resten är hopfällt |
+| Fel rättat | Öppnades sidan direkt på en annan flik än Mitt lag saknades bytesförslaget och Deadlinekollens räknare |
+| Data | Dina egna lag hämtas för alla klara omgångar från samma FPL-adress som förut (en gång per omgång, sparas i cachen) |
+
+# Ändringar i 5.0
+
+Ny app runt samma beräkningar. xP, vikter, bytesmotor, chipregler, budget och datakällor är oförändrade: samma data ger samma planer som 4.3.
+
+| Typ | Ändring |
+|---|---|
+| Design | Ny grund: ett typsnitt (Archivo), lugnare färger, smal topprad och fyra flikar. Appen öppnas på **Mitt lag** med hela planen och bänken på en skärm. Egen layout för platta och dator |
+| Nytt | **Egna ändringar** av kapten, vicekapten, elva och bänkordning, med skillnaden i xP. Förslaget skrivs aldrig över |
+| Nytt | **Deadlinekoll:** fem punkter att godkänna, plus skador, bank och datans ålder. Ändras förslaget behövs ett nytt godkännande |
+| Nytt | **Coachen:** svarar från sidans siffror med vinst, säkerhet, risk och alternativ. Regelbaserad, ingen extern tjänst |
+| Nytt | **Byta nu eller spara?** Samma sökning med och utan byte i första omgången (`simulate(..., hold=True)`). Påverkar inte planen |
+| Nytt | Godkänn och avvisa byten, filter på form, xP och matcher, chips omgång för omgång, säsongen mot snittet och dina ligor |
+| Nytt | **Råden sparas** per omgång (`rad` i `prognoser/xp_gw*.json`) och jämförs med utfallet under Analys → Modellen |
+| Förtydligande | Vinstchansen visas som "med den planen" eller "utan byten". Förut stod två olika tal utan förklaring |
+
+Begränsningar: tidigare råd om byten och chips finns inte sparade och kan inte utvärderas. Godkännanden finns bara i den webbläsare där de gjordes. Säkerheten i coachens svar (hög, medel, låg) är en enkel regel (hur många modeller som håller med och hur stor skillnaden är), inte en uppmätt sannolikhet.
+
 # Ändringar i 4.3
 
 | Typ | Ändring |

@@ -1,3 +1,24 @@
+# Testresultat 5.1 (2026-12-31)
+
+| Test | Resultat |
+|---|---|
+| `python3 -m unittest discover -s tests` | 140 av 140 godkända. 8 nya för strategier, egna lag, eget val av byte och följdfrågor |
+| 5.0 och 5.1 på samma sparade data | Samma byten, kaptener, chips och poäng i alla tre nivåer |
+| Playwright i 390, 320, 820 och 1440 px | Alla flikar, coachen, formation, egen version, transferval, diagram och spelarprofil. Inget sidledsspill, inga JavaScript-fel |
+| Inte provat | Riktig iPhone |
+
+# Testresultat 5.0 (2026-12-31)
+
+| Test | Resultat |
+|---|---|
+| `python3 -m unittest discover -s tests` | 132 av 132 godkända. 9 nya i `tests/test_app.py`, varav 5 kör sidans JavaScript i node |
+| 4.3 och 5.0 på samma sparade data | Samma byten, kaptener, chips och poäng i alla tre nivåer |
+| Sidan i 390, 320, 820 och 1440 px, alla flikar | Inget sidledsspill, inga JavaScript-fel, knappar minst 44 px, kontrast minst 4,5:1, text minst 12 px |
+| Egen ändring, omladdning, risknivå, Återställ | Ändringen finns kvar, gäller bara sin risknivå, och Återställ ger förslaget tillbaka |
+| Deadlinekoll, godkänn och avvisa | Sparas efter omladdning. Avvisat byte visar laget utan bytet |
+| Coachen | Elva frågor, även en den inte kan svara på och en med HTML-kod |
+| Utan JavaScript | Laget, bytet och planen visas |
+
 # Testresultat 4.3 (2026-12-31)
 
 | Test | Resultat |

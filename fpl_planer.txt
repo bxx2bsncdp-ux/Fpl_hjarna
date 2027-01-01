@@ -24,7 +24,7 @@ import json, random, os, sys, math, html, re, time, itertools, urllib.request, u
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "4.3"
+VERSION = "5.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "fpl_installningar.json")
 DATA_RAW = os.path.join(HERE, "data", "raw")             # rådata från källorna (sparas inte i repot)
@@ -254,7 +254,7 @@ DEFAULT_URLS = {
     "squadpilot": "https://raw.githubusercontent.com/baliddeki/squadpilot-models/main/{file}",
     "shirt": "https://fantasy.premierleague.com/dist/img/shirts/standard/shirt_{code}{gk}-66.webp",
     "badge": "https://resources.premierleague.com/premierleague/badges/70/t{code}.png",
-    "font_css": "https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Big+Shoulders+Display:wght@700;900&family=Doto:wght@800;900&display=swap",
+    "font_css": "https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&display=swap",
     "understat_api": "https://understat.com/getLeagueData/EPL/{season}",
     "understat_league": "https://understat.com/league/EPL/{season}",
     "prog_core": "https://raw.githubusercontent.com/cooperoliver-py/FPL-Core-Insights/main/predictions/latest.csv",
@@ -3565,7 +3565,9 @@ def move_cost(D, ft, used):
     return ROLL_VALUE * ROLL_DECAY ** max(0, n_next - 2)
 
 
-def simulate(D, ft, bank, chips_at, avoid):
+def simulate(D, ft, bank, chips_at, avoid, hold=False, first=None):
+    """hold=True: inget byte i första omgången. first=[(ut, in)]: just de bytena i första omgången.
+    Båda används bara för att jämföra strategier. Annars som vanligt."""
     squad, sell = list(D.squad), dict(D.sell)
     plan = []
     for k, gw in enumerate(D.gws):
@@ -3584,7 +3586,10 @@ def simulate(D, ft, bank, chips_at, avoid):
             play = fh
         else:
             used, moves = 0, []
-            while used < 15:              # ingen godtycklig gräns: så länge nettovinsten är positiv (högst hela truppen)
+            if first and k == 0:
+                squad, bank, sell = apply_moves(squad, bank, sell, first, D)
+                moves, used = list(first), len(first)
+            while used < 15 and not ((hold or first) and k == 0):   # ingen godtycklig gräns: så länge nettovinsten är positiv (högst hela truppen)
                 b1, b2 = search_moves(D, squad, bank, sell, k, avoid=avoid)
                 c1 = move_cost(D, ft, used)
                 c2 = c1 + move_cost(D, ft, used + 1)
@@ -3682,9 +3687,33 @@ def team_spread(D, step):
     return {"sd": sd, "p10": step["pts"] - 1.2816 * sd, "p90": step["pts"] + 1.2816 * sd, "eo": eo}
 
 
+def strategies(D, ft, bank, chips_at, avoid, pl):
+    """Huvudförslaget och två andra vägar för veckan: nästa bästa byte och att spara (eller två byten om planen sparar).
+    Alla räknas med snabbsökningen och bästa byten efteråt, så att siffrorna går att jämföra även när solvern gjort plan A."""
+    now = pl[0]
+    if now["chip"] in ("wildcard", "freehit"):
+        return []
+    main = [tuple(m) for m in now["moves"]]
+    tagna = {i for _, i in main}
+    andra = [[(o, i)] for _, o, i in top_moves(D, D.squad, bank, D.sell, avoid) if i not in tagna]
+    val = [("huvud", main)] + ([("byte", andra[0])] if andra else [])
+    val += [("spara", [])] if main else ([("byte", andra[1])] if len(andra) > 1 else [])
+    out = []
+    for typ, mv in val:
+        r = simulate(D, ft, bank, chips_at, avoid, hold=not mv, first=mv or None)
+        out.append({"typ": typ, "mv": [list(m) for m in mv], "pts": [round(st["pts"], 2) for st in r], "hits": r[0]["hits"],
+                    "bk": r[0]["bank"], "ft": r[0]["ft_after"], "sen": [[st["gw"], [list(m) for m in st["moves"]]] for st in r[1:3] if st["moves"] and st["chip"] != "freehit"]})
+    return out
+
+
 def plan_variants(D, ft, bank, chips_at, avoid, plan_a):
     """Plan B och C med samma chips som plan A. Snabbsökningen används (solvern bara för A)."""
     out = {"A": plan_a}
+    D.strat = {}
+    try:
+        D.strat["A"] = strategies(D, ft, bank, chips_at, avoid, plan_a)
+    except Exception as e:
+        print(f"  ! kunde inte jämföra strategier ({e})")
     keep, tols = D.val, (D.tol_move, D.tol_cap)
     for kind, st in (("B", STYLES["0"]), ("C", STYLES["2"])):
         D.val = variant_values(D, kind)
@@ -3692,6 +3721,7 @@ def plan_variants(D, ft, bank, chips_at, avoid, plan_a):
         D.hit_cap = HIT_CAP_C if kind == "C" else None
         try:
             out[kind] = simulate(D, ft, bank, chips_at, avoid)
+            D.strat[kind] = strategies(D, ft, bank, chips_at, avoid, out[kind])
         except Exception as e:
             print(f"  ! plan {kind} kunde inte räknas ({e})")
         finally:
@@ -4021,7 +4051,10 @@ def save_xp_history(D, plan):
                 "unc": {str(i): [q["p10"], q["med"], q["p90"], round(q["p10plus"], 4)]
                         for i, q in getattr(D, "unc", {}).get(gw, {}).items()},
                 "sp_weight": round(getattr(D, "sp_weight", SP_W), 2) if getattr(D, "sp", None) else 0,
-                "team_xp": round(st["pts"], 1), "xi": st["xi"], "cap": st["cap"]}
+                "team_xp": round(st["pts"], 1), "xi": st["xi"], "cap": st["cap"],
+                # råden, för att kunna jämföra dem med utfallet (från 5.0)
+                "rad": {k: {"byten": p[0]["moves"], "chip": p[0]["chip"], "xi": p[0]["xi"], "bank": p[0]["bench"], "cap": p[0]["cap"],
+                            "vice": p[0]["vice"], "hits": p[0]["hits"]} for k, p in (getattr(D, "plans", None) or {"A": plan}).items() if p}}
         with open(fp, "w") as fh:
             json.dump(data, fh)
     except Exception as e:
@@ -4187,7 +4220,7 @@ def risk_bar(D, S, level):
     for k in kinds:
         t = PLAN_INFO[k][1]
         if full and k in pl:
-            t = f'<b>{pl[k]["vinst"]:.0f}%</b> chans att vinna ligan · <b>{pl[k]["topp3"]:.0f}%</b> topp 3'
+            t = f'<b>{pl[k]["vinst"]:.0f}%</b> chans att vinna ligan med den planen · <b>{pl[k]["topp3"]:.0f}%</b> topp 3'
         txt[k] = t
     return (f'<div class="risk"><div class="risk-h">Hur mycket risk vill du ta?</div><div class="riskb" role="group" aria-label="Risknivå">{btn}</div>'
             + by_level({k: f'<div class="risk-t">{t}</div>' for k, t in txt.items()}) + '</div>')
@@ -4354,14 +4387,11 @@ def simulate_league(D, plan=None, runs=SIM_RUNS, seed=16, plans=None):
 # ======================================================================= rapport
 
 CSS = r"""
-:root{--bg:#06080a;--surface:#0b0e10;--surface-2:#0e1113;--line:#1d2328;--line2:#232a2f;--chalk:#f4f1e6;--muted:#9ba3a8;--turf:#1d6b3c;
---acc:#39d353;--flood:#ffb22e;--neg:#ff4a3d;--r:14px;
---glow-y:0 0 6px rgba(255,178,46,.55),0 0 16px rgba(255,178,46,.22);--glow-g:0 0 6px rgba(57,211,83,.5),0 0 16px rgba(57,211,83,.2);--glow-r:0 0 6px rgba(255,74,61,.5),0 0 16px rgba(255,74,61,.2);
---card:var(--surface);--card2:var(--surface-2);--txt:var(--chalk);--mut:var(--muted);--grn:var(--acc);--red:var(--neg);--yel:var(--flood);
---t-xl:30px;--t-l:21px;--t-m:15px;--t-s:12.5px;--t-num:22px;
---disp:"Big Shoulders Display","Arial Narrow","SF Compact Display",system-ui,sans-serif;
---dig:"Doto",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
---body:"Barlow",-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;--tabh:58px}
+:root{--bg:#0e1312;--surface:#1a2220;--surface-2:#232d2a;--line:#2a3532;--line2:#1a2220;--chalk:#f3f6f3;--muted:#aab6b0;--turf:#13432d;
+--acc:#8ccaff;--flood:#f3f6f3;--band:#ffd447;--neg:#ffb066;--r:16px;
+--card:var(--surface);--card2:var(--surface-2);--txt:var(--chalk);--mut:var(--muted);--grn:var(--acc);--red:var(--neg);
+--t-xl:30px;--t-l:20px;--t-m:15px;--t-s:13px;--t-num:22px;
+--disp:"Archivo",-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;--dig:var(--disp);--body:var(--disp);--tabh:60px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html{scroll-behavior:smooth;scroll-padding-top:12px;-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--txt);font:var(--t-m)/1.45 var(--body);
@@ -4369,62 +4399,26 @@ body{margin:0;background:var(--bg);color:var(--txt);font:var(--t-m)/1.45 var(--b
 main{max-width:640px;margin:0 auto;padding:0 14px 24px}
 a{color:inherit}
 h1,h2,h3,.disp,.big,.lbl,.tag,.chip,.btn,.tabbar a,.seg label,.arm,.tile b{font-family:var(--disp)}
-/* Tavlans siffror: LED-typsnittet Doto (xP, bank, fria byten, klocka, golv och tak) */
-.dig,.list .r>b,.kpi b,.xp,.big3 b,.lw b,.lpt b,.cap .v,.capcard i,.tile i,.dl b,.ch .r b,.pill b,.gw .xp{font-family:var(--dig);font-weight:900;letter-spacing:.02em}
-.pill b{font-size:13.5px;line-height:1}
-/* LED-panel: mörk tavla med prickrutnät (5 px) och glödande siffror. .led.g = grön ton */
-.led{background:radial-gradient(circle,rgba(255,178,46,.10) 1px,transparent 1.3px) 0 0/5px 5px,#07090b;border:1px solid var(--line2);border-radius:10px;
-box-shadow:inset 0 0 18px rgba(0,0,0,.7)}
-.led.g{background:radial-gradient(circle,rgba(57,211,83,.10) 1px,transparent 1.3px) 0 0/5px 5px,#07090b}
-.led.r{background:radial-gradient(circle,rgba(255,74,61,.10) 1px,transparent 1.3px) 0 0/5px 5px,#07090b}
-.led b,.led .dig{color:var(--flood);text-shadow:var(--glow-y)}
-.led.g b,.led.g .dig{color:var(--acc);text-shadow:var(--glow-g)}.led.r b,.led.r .dig{color:var(--neg);text-shadow:var(--glow-r)}
+.led{background:var(--surface-2);border-radius:12px}.led.r b{color:var(--neg)}
 b,.num,.tbl td.r{font-variant-numeric:tabular-nums}
 [data-enter]{animation:enter .36s cubic-bezier(.2,.7,.2,1) both}
 .now[data-enter]{animation-delay:.08s}.big3[data-enter]{animation-delay:.08s}
 @keyframes enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
-.top{position:relative;overflow:hidden;background:linear-gradient(180deg,#101418 0%,var(--bg) 78%);border-bottom:1px solid var(--line2);
-padding:calc(env(safe-area-inset-top) + 24px) 16px 16px}
-.top-in{max-width:612px;margin:0 auto;position:relative;z-index:1}
-/* Strålkastare: två ljuskäglor från de övre hörnen och två master av lampor. Tänds en gång vid start. */
-.flood{position:absolute;inset:0;pointer-events:none}
-.cone{position:absolute;inset:0;-webkit-mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.55) 45%,transparent 92%);mask-image:linear-gradient(180deg,#000 0%,rgba(0,0,0,.55) 45%,transparent 92%)}
-.cone.l{background:conic-gradient(from 118deg at 4% 0,transparent 0deg,rgba(255,236,190,.24) 9deg,rgba(255,236,190,.09) 24deg,transparent 38deg)}
-.cone.r{background:conic-gradient(from 204deg at 96% 0,transparent 0deg,rgba(255,236,190,.09) 14deg,rgba(255,236,190,.24) 29deg,transparent 38deg)}
-.mast{position:absolute;top:calc(env(safe-area-inset-top) + 4px);width:21px;height:11px;background:radial-gradient(circle,#fff3cf 1.1px,transparent 1.7px) 0 0/5px 5px;
-filter:drop-shadow(0 0 3px rgba(255,214,120,.9))}
-.mast.l{left:4px}.mast.r{right:4px}
-.js .cone,.js .mast{animation:floodon 1.6s steps(1,end) both}.js .cone.r,.js .mast.r{animation-delay:.12s}
-@keyframes floodon{0%{opacity:0}12%{opacity:.7}18%{opacity:.1}30%{opacity:.9}36%{opacity:.25}52%{opacity:1}58%{opacity:.5}70%,100%{opacity:1}}
-.top .k{font:600 13px/1 var(--disp);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
-.top h1{margin:6px 0 0;font-size:44px;font-weight:900;letter-spacing:.01em;line-height:.95;text-transform:uppercase;overflow-wrap:anywhere;text-shadow:0 2px 18px rgba(0,0,0,.6)}
-.toprow{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;justify-content:space-between;margin-top:12px}
-/* Matchklocka: deadline i LED-siffror, kolon som blinkar */
-.clock{display:flex;flex-direction:column;gap:3px}.clock>span{font-size:var(--t-s);color:var(--muted)}
-.clock .cd{font:900 32px/1 var(--dig);color:var(--flood);text-shadow:var(--glow-y);letter-spacing:.03em;white-space:nowrap}
-.clock .cd small{font-size:.55em;margin-left:2px}
-.clock .col{font-style:normal;animation:colon 1s steps(1,end) infinite}
-@keyframes colon{50%{opacity:.15}}
-.clock.crit .cd{color:var(--neg);text-shadow:var(--glow-r)}
-.dl{display:inline-flex;gap:7px;align-items:center;background:rgba(255,255,255,.05);border:1px solid var(--line);padding:6px 11px;border-radius:8px;font-size:13px;font-weight:600}
-.dl:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
-.dl b{color:var(--acc)}.dl.soon b{color:var(--flood)}.dl.soon:before{background:var(--flood);box-shadow:0 0 10px var(--flood)}
-.dl.crit b{color:var(--neg)}.dl.crit:before{background:var(--neg);box-shadow:0 0 10px var(--neg)}
-.btn{display:inline-flex;align-items:center;justify-content:center;font:700 15px/1 var(--disp);letter-spacing:.04em;text-transform:uppercase;
-min-height:46px;padding:0 18px;border-radius:10px;border:0;color:#041006;background:var(--acc);text-decoration:none;cursor:pointer;
-box-shadow:0 3px 0 #1f7a30;transform:translateY(0);transition:transform .12s,box-shadow .12s,filter .15s}
-.btn:hover{filter:brightness(1.06)}.btn:active{transform:translateY(3px);box-shadow:0 0 0 #1f7a30}
+.btn{display:inline-flex;align-items:center;justify-content:center;font:700 15px/1 var(--disp);
+min-height:46px;padding:0 18px;border-radius:10px;border:0;color:#08213a;background:var(--acc);text-decoration:none;cursor:pointer;
+box-shadow:0 3px 0 #4c86b8;transform:translateY(0);transition:transform .12s,box-shadow .12s,filter .15s}
+.btn:hover{filter:brightness(1.06)}.btn:active{transform:translateY(3px);box-shadow:0 0 0 #4c86b8}
 .btn.ghost{background:transparent;color:var(--chalk);box-shadow:inset 0 0 0 1.5px var(--line)}
 .btn.ghost:active{transform:scale(.97)}
 .upd{min-height:36px;padding:0 14px;font-size:13px}
 .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
-.kpi{background:radial-gradient(circle,rgba(255,178,46,.10) 1px,transparent 1.3px) 0 0/5px 5px,#07090b;border:1px solid var(--line2);border-radius:10px;padding:8px 6px 6px;text-align:center;box-shadow:inset 0 0 18px rgba(0,0,0,.7)}
-.kpi b{display:inline-block;font-size:25px;line-height:1.05;white-space:nowrap;color:var(--flood);text-shadow:var(--glow-y)}
+.kpi{background:var(--surface-2);border:1px solid var(--line2);border-radius:10px;padding:8px 6px 6px;text-align:center}
+.kpi b{display:inline-block;font-size:25px;line-height:1.05;white-space:nowrap;color:var(--flood)}
 .kpi span{display:block;font-size:var(--t-s);color:var(--muted);margin-top:3px}
-h2{font-size:var(--t-l);font-weight:800;text-transform:uppercase;letter-spacing:.03em;margin:22px 2px 10px;display:flex;align-items:baseline;justify-content:space-between;gap:10px}
-h2 small{font:500 var(--t-s)/1.3 var(--body);color:var(--muted);text-transform:none;letter-spacing:0;text-align:right}
-h3{font-size:17px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;margin:18px 2px 8px}
-h3 small{font:500 var(--t-s) var(--body);color:var(--muted);text-transform:none;letter-spacing:0}
+h2{font-size:var(--t-l);font-weight:800;margin:22px 2px 10px;display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+h2 small{font:500 var(--t-s)/1.3 var(--body);color:var(--muted);text-align:right}
+h3{font-size:17px;font-weight:600;margin:18px 2px 8px}
+h3 small{font:500 var(--t-s) var(--body);color:var(--muted)}
 .tab{scroll-margin-top:0;padding-top:4px}
 .js .tab{display:none}.js .tab.on{display:block;animation:tabin .22s ease-out both}
 .js .tab.on.from-r{--dx:12px}.js .tab.on.from-l{--dx:-12px}
@@ -4433,101 +4427,77 @@ h3 small{font:500 var(--t-s) var(--body);color:var(--muted);text-transform:none;
 .chalk:after{content:"";position:absolute;left:50%;top:50%;width:30px;height:15px;margin-left:-15px;border:1px solid var(--line);border-top:0;border-radius:0 0 30px 30px;background:var(--bg)}
 .card{background:var(--surface);border:1px solid var(--line2);border-radius:var(--r);padding:16px;margin:10px 0;transition:transform .15s,border-color .15s}
 .mut{color:var(--muted)}.s{font-size:var(--t-s)}.note{color:var(--muted);font-size:var(--t-s);margin:8px 2px 0}
-.now{border-color:rgba(57,211,83,.5);box-shadow:0 0 0 1px rgba(57,211,83,.1),0 18px 40px -26px rgba(57,211,83,.6);margin-top:14px}
-.now .lbl{font-size:15px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--acc)}
-.now .big{font-size:26px;font-weight:800;text-transform:uppercase;letter-spacing:.02em;margin:2px 0 6px;line-height:1.1}
+.now{border-color:rgba(140,202,255,.5);margin-top:14px}
+.now .lbl{font-size:15px;font-weight:800;color:var(--acc)}
+.now .big{font-size:26px;font-weight:800;margin:2px 0 6px;line-height:1.1}
 .wl{font-size:var(--t-s);color:#ffd27a;margin-top:6px;padding-left:18px;position:relative}
-.wl:before{content:"!";position:absolute;left:0;top:1px;width:13px;height:13px;border-radius:3px;background:var(--flood);color:#111;font-size:10px;font-weight:900;text-align:center;line-height:13px}
+.wl:before{content:"!";position:absolute;left:0;top:1px;width:13px;height:13px;border-radius:3px;background:var(--flood);color:#111;font-size:10px;font-weight:700;text-align:center;line-height:13px}
 .tr{display:grid;grid-template-columns:1fr 26px 1fr;align-items:center;gap:6px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:0 12px;min-height:56px;margin:6px 0}
-.tr .o{color:var(--neg);font-weight:750;min-width:0;display:flex;gap:8px;align-items:center}.tr .i{color:var(--acc);font-weight:850;text-align:right;min-width:0;display:flex;gap:8px;align-items:center;justify-content:flex-end}
-.tr small{display:block;font-weight:550;color:var(--muted);font-size:12px}.tr .ar{text-align:center;font-weight:900;color:var(--acc);font-size:18px;animation:nudge 3s ease-in-out .8s 3}
+.tr .o{color:var(--neg);font-weight:750;min-width:0;display:flex;gap:8px;align-items:center}.tr .i{color:var(--acc);font-weight:700;text-align:right;min-width:0;display:flex;gap:8px;align-items:center;justify-content:flex-end}
+.tr small{display:block;font-weight:550;color:var(--muted);font-size:12px}.tr .ar{text-align:center;font-weight:700;color:var(--acc);font-size:18px;animation:nudge 3s ease-in-out .8s 3}
 @keyframes nudge{0%,70%,100%{transform:none;opacity:.6}80%{transform:translateX(5px);opacity:1}}
 .tr.done{opacity:.7}
 .mini{width:26px;height:26px;flex:none;background-size:contain;background-repeat:no-repeat;background-position:center}
 /* Bytesskylt: UT i rött, IN i grönt */
 .board{display:grid;gap:5px;margin:8px 0 6px}
 .brow{display:grid;grid-template-columns:40px 1fr auto;gap:10px;align-items:center;min-height:56px;padding:6px 12px 6px 8px}
-.brow .bl{font:900 15px/1 var(--dig);text-align:center;letter-spacing:.04em}
-.brow.r .bl{color:var(--neg);text-shadow:var(--glow-r)}.brow.g .bl{color:var(--acc);text-shadow:var(--glow-g)}
-.brow .bn{min-width:0;font:800 21px/1.05 var(--disp);text-transform:uppercase;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.brow .bn small{display:flex;align-items:center;font:500 12.5px/1.3 var(--body);color:var(--muted);text-transform:none;letter-spacing:0;margin-top:3px}
-.brow .bx{text-align:right}.brow .bx b{display:block;font:900 22px/1 var(--dig)}.brow .bx small{font-size:11.5px;color:var(--muted)}
+.brow .bl{font:700 15px/1 var(--dig);text-align:center}
+.brow.r .bl{color:var(--neg)}.brow.g .bl{color:var(--acc)}
+.brow .bn{min-width:0;font:800 21px/1.05 var(--disp);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brow .bn small{display:flex;align-items:center;font:500 12.5px/1.3 var(--body);color:var(--muted);margin-top:3px}
+.brow .bx{text-align:right}.brow .bx b{display:block;font:700 22px/1 var(--dig)}.brow .bx small{font-size:12px;color:var(--muted)}
 .gainrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:6px;margin:8px 0 4px}
-.gainrow>div{padding:8px 10px;text-align:center}.gainrow b{display:block;font:900 24px/1.1 var(--dig)}.gainrow span{font-size:var(--t-s);color:var(--muted)}
-.gainrow b.mutd{color:var(--muted);text-shadow:none}
+.gainrow>div{padding:8px 10px;text-align:center}.gainrow b{display:block;font:700 24px/1.1 var(--dig)}.gainrow span{font-size:var(--t-s);color:var(--muted)}
+.gainrow b.mutd{color:var(--muted)}
 /* Chips som rutor med färgad överkant */
 .ctiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
 .ctile{transition:transform .15s,border-color .15s;background:var(--surface);border:1px solid var(--line2);border-top:4px solid var(--line2);border-radius:10px;padding:10px 12px;min-height:76px}
-.ctile b{display:block;font:800 18px/1.1 var(--disp);text-transform:uppercase;letter-spacing:.03em}.ctile span{display:block;font-size:var(--t-s);color:var(--muted);margin-top:2px}
-.ctile i{display:block;font:900 20px/1.1 var(--dig);font-style:normal;color:var(--acc);text-shadow:var(--glow-g);margin-top:4px}.ctile i small{font:500 12px var(--body);color:var(--muted);text-shadow:none}
-.ctile.wc{border-top-color:#ff8a3d}.ctile.fh{border-top-color:#4cc3ff}.ctile.bb{border-top-color:var(--acc)}.ctile.tc{border-top-color:var(--flood)}
+.ctile b{display:block;font:800 18px/1.1 var(--disp)}.ctile span{display:block;font-size:var(--t-s);color:var(--muted);margin-top:2px}
+.ctile i{display:block;font:700 20px/1.1 var(--dig);font-style:normal;color:var(--acc);margin-top:4px}.ctile i small{font:500 12px var(--body);color:var(--muted)}
+.ctile.wc{border-top-color:#ff8a3d}.ctile.fh{border-top-color:#4cc3ff}.ctile.bb{border-top-color:#7ddba0}.ctile.tc{border-top-color:var(--band)}
 /* Läkarrummet: chansen att spela i LED */
-.odds{display:inline-block;padding:4px 9px;min-width:62px;text-align:center}.odds b{font:900 20px/1.1 var(--dig)}
-.hit{display:inline-block;background:rgba(255,93,93,.14);color:var(--neg);font:800 15px/1 var(--disp);text-transform:uppercase;letter-spacing:.04em;border-radius:6px;padding:6px 10px;margin-top:4px}
+.odds{display:inline-block;padding:4px 9px;min-width:62px;text-align:center}.odds b{font:700 20px/1.1 var(--dig)}
+.hit{display:inline-block;background:rgba(255,93,93,.14);color:var(--neg);font:800 15px/1 var(--disp);border-radius:6px;padding:6px 10px;margin-top:4px}
 .when{font-size:var(--t-s);color:var(--muted);margin:2px 2px 2px}
-.why{background:transparent;border:0;margin:0}.why summary{min-height:44px;padding:4px 2px;font:700 14px var(--disp);letter-spacing:.06em;text-transform:uppercase;color:var(--acc)}
+.why{background:transparent;border:0;margin:0}.why summary{min-height:44px;padding:4px 2px;font:700 14px var(--disp);color:var(--acc)}
 .why summary:after{font-size:18px}
 .why ul{margin:0;padding:0 2px 8px 18px;font-size:13.5px}.why li{margin:3px 0}
 .capcard .arms{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.capcard .arms>div{background:radial-gradient(circle,rgba(255,178,46,.08) 1px,transparent 1.3px) 0 0/5px 5px,#07090b;border:1px solid var(--line2);border-radius:10px;padding:10px 12px 12px;min-width:0;position:relative;box-shadow:inset 0 0 18px rgba(0,0,0,.7)}
-.capcard .arms>div.c{border-color:rgba(255,178,46,.45)}
-.capcard .arms .v i{color:var(--chalk);text-shadow:0 0 8px rgba(244,241,230,.35)}
+.capcard .arms>div{background:var(--surface-2);border:1px solid var(--line2);border-radius:10px;padding:10px 12px 12px;min-width:0;position:relative}
+.capcard .arms>div.c{border-color:rgba(255,212,71,.45)}
+.capcard .arms .v i{color:var(--chalk)}
 .capcard .arms b{display:block;font-size:17px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.capcard .arms i{font-style:normal;font-size:26px;color:var(--flood);text-shadow:var(--glow-y);position:absolute;right:12px;top:6px}
+.capcard .arms i{font-style:normal;font-size:26px;color:var(--flood);position:absolute;right:12px;top:6px}
 .capcard .arms small{display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.arm{display:inline-block;background:var(--flood);color:#111;font-weight:800;font-size:13px;line-height:20px;height:20px;padding:0 12px 0 7px;
+.arm{display:inline-block;background:var(--band);color:#111;font-weight:800;font-size:13px;line-height:20px;height:20px;padding:0 12px 0 7px;
 clip-path:polygon(0 0,100% 0,82% 100%,0 100%);animation:blink .5s ease-in-out .5s 2 alternate}
 .arm.v{background:var(--chalk);animation:none}
 @keyframes blink{to{filter:brightness(1.5);transform:scale(1.08)}}
 .next3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px}
 .next3 div{background:var(--surface-2);border-radius:8px;padding:6px 8px;min-width:0}.next3 b{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.next3 span{font-size:11.5px;color:var(--muted)}
-/* Planen under strålkastarljus: ljus över gräset, mörkare kanter, kritlinjer */
-.pitch{position:relative;border-radius:var(--r);padding:18px 4px 10px;margin-top:10px;overflow:hidden;border:1px solid #23402d;
-background:radial-gradient(ellipse 70% 55% at 50% 30%,rgba(255,244,214,.16),transparent 70%),
-radial-gradient(ellipse 120% 90% at 50% 45%,transparent 55%,rgba(0,0,0,.55) 100%),
-repeating-linear-gradient(180deg,#1a5c34 0 44px,#16522e 44px 88px)}
-.pitch:before{content:"";position:absolute;left:18%;right:18%;top:-1px;height:62px;border:2px solid rgba(244,241,230,.34);border-top:0}
-.pitch:after{content:"";position:absolute;left:50%;bottom:-46px;width:110px;height:92px;margin-left:-55px;border:2px solid rgba(244,241,230,.26);border-radius:50%}
-.row{position:relative;z-index:1;display:flex;justify-content:center;gap:5px;margin:8px 0}
-.p{width:19%;max-width:86px;text-align:center;min-width:44px}
-.shirt{width:34px;height:30px;margin:0 auto 4px;border-radius:7px 7px 5px 5px;background:var(--c,#ddd);position:relative;box-shadow:inset 0 -6px rgba(0,0,0,.14);
-filter:drop-shadow(-3px -2px 2px rgba(0,0,0,.16)) drop-shadow(3px -2px 2px rgba(0,0,0,.16)) drop-shadow(-3px 3px 2px rgba(0,0,0,.2)) drop-shadow(3px 3px 2px rgba(0,0,0,.2))}
-.shirt:before,.shirt:after{content:"";position:absolute;top:2px;width:10px;height:14px;background:var(--c,#ddd);border-radius:3px}
-.shirt:before{left:-7px;transform:rotate(18deg)}.shirt:after{right:-7px;transform:rotate(-18deg)}
-.shirt.gk{--c:#1c2024;outline:2px solid var(--flood);outline-offset:-2px}
-.shirt.img{width:40px;height:40px;background-color:transparent;background-size:contain;background-repeat:no-repeat;background-position:center;box-shadow:none;outline:0;border-radius:0}
-.shirt.img:before,.shirt.img:after{display:none}
-.p .n{background:#fff;color:var(--bg);font-size:11.5px;font-weight:700;border-radius:4px 4px 0 0;padding:2px 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .15s}
-.p .x{background:rgba(6,8,10,.92);color:var(--muted);font-size:10.5px;border-radius:0 0 4px 4px;padding:2px 3px 1px;white-space:nowrap;overflow:hidden}
-.p .x b{font:900 13px/1 var(--dig);color:var(--acc);text-shadow:var(--glow-g)}
-.p.flag .n{box-shadow:inset 0 -2px var(--neg)}
-.p.sel .n{background:var(--flood)}
-.p[data-id]{transition:transform .12s}.p[data-id]:active{transform:translateY(1px) scale(.97)}
-.cb{position:absolute;top:-6px;right:-14px;z-index:2;font-size:11px;line-height:17px;height:17px;padding:0 9px 0 5px}
-.benchrow{position:relative;z-index:1;display:flex;justify-content:center;gap:5px;margin:14px 6px 2px;padding:10px 0 4px;background:rgba(6,8,10,.55);border:1px solid rgba(244,241,230,.12);border-radius:10px}
+.next3 span{font-size:12px;color:var(--muted)}
 .tl{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:0 -14px 8px;padding:2px 14px}
 .tl::-webkit-scrollbar{display:none}
 /* Planen framåt: en LED-ruta per omgång, nästa omgång med gul ram */
 .tile{flex:1 0 70px;min-height:78px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3px;text-decoration:none;
-background:radial-gradient(circle,rgba(57,211,83,.09) 1px,transparent 1.3px) 0 0/5px 5px,#07090b;border:1px solid var(--line2);border-top:3px solid var(--line2);border-radius:10px;padding:7px 4px;
-box-shadow:inset 0 0 16px rgba(0,0,0,.7);transition:transform .15s,border-color .15s}
-.tile b{font-size:15px;font-weight:800;letter-spacing:.04em;color:var(--muted)}.tile span{font-size:11.5px;color:var(--muted);white-space:nowrap}
-.tile i{font-style:normal;font-size:22px;line-height:1;color:var(--acc);text-shadow:var(--glow-g)}.tile i small{font:500 11px var(--body);color:var(--muted);text-shadow:none}
-.tile.next{border-color:var(--flood);box-shadow:inset 0 0 16px rgba(0,0,0,.7),0 0 12px rgba(255,178,46,.28)}.tile.next b{color:var(--flood)}
-.tile.wc{border-top-color:#ff8a3d}.tile.fh{border-top-color:#4cc3ff}.tile.bb{border-top-color:var(--acc)}.tile.tc{border-top-color:var(--flood)}
+background:var(--surface-2);border:1px solid var(--line2);border-top:3px solid var(--line2);border-radius:10px;padding:7px 4px;
+;transition:transform .15s,border-color .15s}
+.tile b{font-size:15px;font-weight:800;color:var(--muted)}.tile span{font-size:12px;color:var(--muted);white-space:nowrap}
+.tile i{font-style:normal;font-size:22px;line-height:1;color:var(--acc)}.tile i small{font:500 12px var(--body);color:var(--muted)}
+.tile.next{border-color:var(--flood)}.tile.next b{color:var(--flood)}
+.tile.wc{border-top-color:#ff8a3d}.tile.fh{border-top-color:#4cc3ff}.tile.bb{border-top-color:#7ddba0}.tile.tc{border-top-color:var(--band)}
 .gws{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;scroll-padding-left:14px;margin:0 -14px;padding:4px 14px 10px;scrollbar-width:none}
 .gws::-webkit-scrollbar{display:none}
 .gw{flex:0 0 86%;scroll-snap-align:start;transition:transform .15s,border-color .15s;background:var(--surface);border:1px solid var(--line2);border-radius:var(--r);padding:14px;min-width:0;scroll-margin-top:12px}
 .gw:target{border-color:var(--flood)}
 .gw .h{display:flex;justify-content:space-between;align-items:flex-start}
-.gw .h b{font:800 24px var(--disp)}.gw .xp{font-size:28px;color:var(--acc);text-shadow:var(--glow-g);text-align:right;line-height:1}
-.gw .xp small{display:block;font:500 11.5px var(--body);color:var(--muted);margin-top:3px}
+.gw .h b{font:800 24px var(--disp)}.gw .xp{font-size:28px;color:var(--acc);text-align:right;line-height:1}
+.gw .xp small{display:block;font:500 12px var(--body);color:var(--muted);margin-top:3px}
 .gw ul{list-style:none;padding:0;margin:10px 0 0}.gw li{padding:8px 0;border-top:1px solid var(--line);font-size:14px}
 .gw li .o{color:var(--neg);font-weight:650}.gw li .i{font-weight:800}
 .gw details{background:var(--surface-2);margin:10px 0 0}.gw .pitch{margin-top:0}
-.chip{display:inline-block;padding:3px 9px;border-radius:4px;font-size:13px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap}
-.chip.wc{background:#ff8a3d;color:#1f0d00}.chip.fh{background:#4cc3ff;color:#031522}.chip.bb{background:var(--acc);color:#04150c}.chip.tc{background:var(--flood);color:#111}
+.chip{display:inline-block;padding:3px 9px;border-radius:4px;font-size:13px;font-weight:800;white-space:nowrap}
+.chip.wc{background:#ff8a3d;color:#1f0d00}.chip.fh{background:#4cc3ff;color:#031522}.chip.bb{background:#7ddba0;color:#04150c}.chip.tc{background:var(--band);color:#111}
 .ch{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:52px;padding:10px 0;border-top:1px solid var(--line)}.ch:first-child{border-top:0;padding-top:2px}
 .ch .r{text-align:right;flex:none}.ch .r b{font:800 20px var(--disp)}
 .bar{height:6px;border-radius:2px;background:var(--line);margin-top:8px;overflow:hidden}
@@ -4535,17 +4505,17 @@ box-shadow:inset 0 0 16px rgba(0,0,0,.7);transition:transform .15s,border-color 
 .js .bar i{width:0;transition:width .7s cubic-bezier(.2,.7,.2,1)}.js .seen .bar i{width:var(--w,0)}
 .warn{background:#241c06;border:1px solid #5c4610;color:#ffd27a;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:14px}
 .fxt{display:grid;grid-template-columns:minmax(84px,1.35fr) repeat(var(--n),minmax(0,1fr));gap:4px;align-items:center;font-size:12px}
-.fxt .hd{color:var(--muted);font-weight:650;text-align:center;padding-bottom:4px;font-size:11.5px}
+.fxt .hd{color:var(--muted);font-weight:650;text-align:center;padding-bottom:4px;font-size:12px}
 .fxt .nm{font-weight:750;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.fxt .nm small{display:block;color:var(--muted);font-weight:500;font-size:11.5px}
+.fxt .nm small{display:block;color:var(--muted);font-weight:500;font-size:12px}
 .fxt .sum{text-align:right;font-weight:800;font-size:12.5px}
 .cell{display:flex;flex-direction:column;gap:2px;min-width:0}
-.f{text-align:center;border-radius:4px;padding:4px 1px;font-weight:800;font-size:11px;line-height:1.2;white-space:nowrap;overflow:hidden}
-.f small{display:block;font-weight:700;font-size:11px}
+.f{text-align:center;border-radius:4px;padding:4px 1px;font-weight:800;font-size:12px;line-height:1.2;white-space:nowrap;overflow:hidden}
+.f small{display:block;font-weight:700;font-size:12px}
 .f.busy{box-shadow:inset 0 4px 0 var(--flood)}
-.d1{background:var(--acc);color:#04150c}.d2{background:#94efb8;color:#04150c}.d3{background:#e4e3da;color:#1a1d1b}.d4{background:#ff6b6b;color:#1c0006}.d5{background:#8e1230;color:#fff}.d0{background:#151a1d;color:var(--muted)}
+.d1{background:#8ccaff;color:#08213a}.d2{background:#c6e1f8;color:#08213a}.d3{background:#dfe5e1;color:#171d1a}.d4{background:#ffc48c;color:#2b1600}.d5{background:#a84a0c;color:#fff}.d0{background:#1a2220;color:var(--muted)}
 .cap{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:12px 0;border-top:1px solid var(--line)}.cap:first-child{border-top:0;padding-top:2px}
-.cap .nm{font-weight:800;font-size:var(--t-m)}.cap .nm em{font-style:normal;background:var(--flood);color:#111;border-radius:3px;font-size:11px;padding:1px 6px;margin-left:6px;vertical-align:2px}
+.cap .nm{font-weight:800;font-size:var(--t-m)}.cap .nm em{font-style:normal;background:var(--flood);color:#111;border-radius:3px;font-size:12px;padding:1px 6px;margin-left:6px;vertical-align:2px}
 .cap .v{font-size:var(--t-num);font-weight:800;color:var(--acc);text-align:right;line-height:1}
 .cap .meta{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .pill{background:var(--surface-2);border:1px solid var(--line);border-radius:4px;padding:3px 8px;font-size:12px;color:var(--muted);white-space:nowrap}
@@ -4553,20 +4523,20 @@ box-shadow:inset 0 0 16px rgba(0,0,0,.7);transition:transform .15s,border-color 
 .list .it{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:52px;padding:8px 0;border-top:1px solid var(--line)}
 .list .it:first-child{border-top:0;padding-top:2px}.list .it>div:first-child{min-width:0}
 .list .r{text-align:right;flex:none}.list .r b{font-size:16px}
-.tag{display:inline-block;padding:1px 6px;border-radius:4px;font-size:12px;font-weight:700;margin-left:5px;vertical-align:1px;letter-spacing:.05em;text-transform:uppercase;line-height:1.35}
+.tag{display:inline-block;padding:1px 6px;border-radius:4px;font-size:12px;font-weight:700;margin-left:5px;vertical-align:1px;line-height:1.35}
 .when .tag,.it .s .tag{margin-left:0}
 .up{color:var(--acc);font-weight:800}.down{color:var(--neg);font-weight:800}
 .t-dif{background:#4cc3ff;color:#031522}.t-hot{background:#ff8a3d;color:#1f0d00}.t-warn{background:#5c4610;color:#ffe3a3}.t-mut{background:var(--line);color:var(--chalk)}
-.tag.src{background:var(--line);color:var(--chalk);margin-left:0;text-transform:none}
+.tag.src{background:var(--line);color:var(--chalk);margin-left:0}
 .pos{color:var(--acc)}.neg{color:var(--neg)}
-.big3 b.neg,.kpi b.neg,.led b.neg{color:var(--neg);text-shadow:var(--glow-r)}.big3 b.pos,.kpi b.pos,.led b.pos{color:var(--acc);text-shadow:var(--glow-g)}
+.big3 b.neg,.kpi b.neg,.led b.neg{color:var(--neg)}.big3 b.pos,.kpi b.pos,.led b.pos{color:var(--acc)}
 .bd{display:inline-block;width:16px;height:16px;background-size:contain;background-repeat:no-repeat;background-position:center;vertical-align:-3px;margin-right:4px}
 .tblw{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .tbl{width:100%;border-collapse:collapse;font-size:13px}
-.tbl th{color:var(--muted);font-weight:650;text-align:left;font-size:11.5px;padding:6px 6px;white-space:nowrap}
+.tbl th{color:var(--muted);font-weight:650;text-align:left;font-size:12px;padding:6px 6px;white-space:nowrap}
 .tbl td{padding:9px 6px;border-top:1px solid var(--line);white-space:nowrap;vertical-align:middle}
 .tbl td.r,.tbl th.r{text-align:right}.tbl td .s{display:block}
-.tbl tr.me td{background:rgba(57,211,83,.08)}.tbl tr.me td:first-child{box-shadow:inset 3px 0 var(--acc)}
+.tbl tr.me td{background:rgba(140,202,255,.08)}.tbl tr.me td:first-child{box-shadow:inset 3px 0 var(--acc)}
 .tbl.stick th:first-child,.tbl.stick td:first-child{position:sticky;left:0;background:var(--surface);z-index:1}
 .tbl .x{display:none}
 .cols{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
@@ -4587,53 +4557,90 @@ details[open]>.in,details[open]>.lt-more{animation:open .24s ease-out}
 .foot{color:var(--muted);font-size:12px;margin-top:32px;line-height:1.55}
 .foot a{color:var(--chalk)}
 .ltable{padding:6px 8px}
-.lt-h{display:grid;grid-template-columns:30px 1fr 52px 74px;gap:8px;font-size:11.5px;color:var(--muted);padding:6px 8px 4px}
+.lt-h{display:grid;grid-template-columns:30px 1fr 52px 74px;gap:8px;font-size:12px;color:var(--muted);padding:6px 8px 4px}
 .lt-h span:nth-child(3),.lt-h span:nth-child(4){text-align:right}
 .lt{border:0;border-top:1px solid var(--line);border-radius:0;margin:0;background:transparent}
 .lt>summary{display:grid;grid-template-columns:30px 1fr 52px 74px;gap:8px;align-items:center;padding:8px;min-height:56px}
 .lt>summary:after{display:none}
-.lt.me{background:rgba(57,211,83,.08);border-radius:8px;border-top-color:transparent}
+.lt.me{background:rgba(140,202,255,.08);border-radius:8px;border-top-color:transparent}
 .lt-gap{text-align:center;color:var(--muted);padding:4px}
 .lp{color:var(--muted);font:800 17px var(--disp);text-align:center}
-.ln{min-width:0}.ln b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ln small{display:block;color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lpt{text-align:right}.lpt b{display:block;font-size:18px;font-weight:800}.lpt small{color:var(--muted);font-size:11.5px}
+.ln{min-width:0}.ln b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ln small{display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lpt{text-align:right}.lpt b{display:block;font-size:18px;font-weight:800}.lpt small{color:var(--muted);font-size:12px}
 .lw{text-align:right}.lw b{font-size:18px;font-weight:800;color:var(--acc)}.lw .bar{margin-top:3px}
 .lt-more{display:flex;flex-wrap:wrap;gap:6px 14px;padding:0 8px 10px 46px;font-size:13px;color:var(--muted)}.lt-more b{color:var(--chalk)}
 .df{display:grid;grid-template-columns:86px 1fr auto;gap:8px;align-items:center;min-height:44px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
-.df:first-of-type{border-top:0}.df span{font:700 12px var(--disp);text-transform:uppercase;letter-spacing:.05em}
+.df:first-of-type{border-top:0}.df span{font:700 12px var(--disp)}
 .df em{font-style:normal;font-weight:800}
-.big3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}.big3 div{background:radial-gradient(circle,rgba(255,178,46,.10) 1px,transparent 1.3px) 0 0/5px 5px,#07090b;border:1px solid var(--line2);border-radius:10px;padding:10px 4px;min-width:0;box-shadow:inset 0 0 18px rgba(0,0,0,.7)}
-.big3 b{display:inline-block;font-size:23px;line-height:1.1;white-space:nowrap;color:var(--flood);text-shadow:var(--glow-y)}.big3 span{display:block;font-size:var(--t-s);color:var(--muted);margin-top:4px}
+.big3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}.big3 div{background:var(--surface-2);border:1px solid var(--line2);border-radius:10px;padding:10px 4px;min-width:0}
+.big3 b{display:inline-block;font-size:23px;line-height:1.1;white-space:nowrap;color:var(--flood)}.big3 span{display:block;font-size:var(--t-s);color:var(--muted);margin-top:4px}
 .segin{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
 .seg{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:8px 0;background:var(--bg)}
 .seg label{display:flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--surface);
-font-size:16px;font-weight:700;letter-spacing:.06em;cursor:pointer;transition:transform .12s,background .15s,color .15s}
+font-size:16px;font-weight:700;cursor:pointer;transition:transform .12s,background .15s,color .15s}
 #pos1:checked~.seg label[for=pos1],#pos2:checked~.seg label[for=pos2],#pos3:checked~.seg label[for=pos3],#pos4:checked~.seg label[for=pos4]{background:var(--flood);color:#140c00;border-color:var(--flood)}
 .segin:focus-visible~.seg{outline:2px solid var(--acc);outline-offset:2px}
 .pp{display:none}
 #pos1:checked~.posw .pp1,#pos2:checked~.posw .pp2,#pos3:checked~.posw .pp3,#pos4:checked~.posw .pp4{display:block}
-.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(5,1fr);
-padding:0 max(8px,env(safe-area-inset-left)) env(safe-area-inset-bottom);background:rgba(6,8,10,.94);
--webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-top:1px solid var(--line)}
-.tabbar a{display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;height:var(--tabh);text-decoration:none;font-size:11.5px;font-weight:700;
-letter-spacing:.03em;text-transform:uppercase;color:var(--muted);transition:color .15s,transform .12s;min-width:0}
-.tabbar svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.tabbar span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.tabbar a.on{color:var(--flood)}.tabbar a.on svg{filter:drop-shadow(0 0 5px rgba(255,178,46,.55))}
-.tabline{position:absolute;top:-1px;left:0;height:3px;width:20%;background:var(--flood);box-shadow:0 0 8px var(--flood),0 0 20px rgba(255,178,46,.5);transform:translateX(calc(var(--ti,0) * 100%));transition:transform .25s cubic-bezier(.2,.7,.2,1);display:none}
-.js .tabline{display:block}
 a.tile:active,.tabbar a:active,summary:active,.seg label:active,.list .it:active,.card:active{transform:scale(.97)}
 .sbtn:active,.seg2 button:active,.cmp:active,.dlg .x:active,.colbtn:active{transform:translateY(2px) scale(.97)}
 @media (hover:hover){a.tile:hover,.card:hover,.ctile:hover,.gw:hover{transform:translateY(-2px);border-color:#3a434a}a.tile.next:hover{border-color:var(--flood)}summary:hover{background:rgba(255,255,255,.03)}.tabbar a:hover{color:var(--chalk)}}
-.rk{display:none}.risk-A .rk-A,.risk-B .rk-B,.risk-C .rk-C{display:block}.risk-A span.rk-A,.risk-B span.rk-B,.risk-C span.rk-C{display:inline}
+/* Toppraden: lagnamn, omgång och deadline på en rad */
+.top{position:sticky;top:0;z-index:15;background:var(--bg);padding:calc(env(safe-area-inset-top) + 6px) 16px 6px}
+.top-in{max-width:640px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+.top h1{margin:0;font-size:17px;line-height:1.2;font-weight:700;overflow-wrap:anywhere}
+.top .clock{font-size:13px;line-height:1.35;color:var(--muted)}.clock b{font-weight:600;color:var(--chalk)}.clock.crit b{color:var(--neg)}
+.upd{min-height:44px;padding:0 14px;font-size:14px;background:var(--surface-2);color:var(--chalk);box-shadow:none;flex:none;border-radius:22px}.upd:active{box-shadow:none}
+/* Mitt lag */
+.mt{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;margin:2px 2px 10px}
+.mt-x b{font-size:40px;line-height:1;font-weight:700;font-stretch:88%}.mt-x span{display:block;font-size:13px;color:var(--muted);margin-top:4px}
+.mseg{display:flex;background:var(--surface);border-radius:12px;padding:0 3px;flex:none}
+.mseg button{height:44px;min-width:44px;padding:0;border:0;background:none;color:var(--muted);font:600 13px/1 var(--body);cursor:pointer}
+.mseg span{display:flex;align-items:center;justify-content:center;height:34px;padding:0 7px;border-radius:9px}
+.mseg [aria-pressed=true] span{background:var(--chalk);color:var(--bg)}
+.own{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#17324a;border-radius:12px;padding:2px 2px 2px 14px;margin:0 0 8px;font-size:14px}
+.own button,.lnk{min-height:44px;padding:0 12px;border:0;background:none;color:#a9d7ff;font:700 14px var(--body);cursor:pointer}
+.pitch{position:relative;border-radius:18px;background:var(--turf);overflow:hidden;padding:10px 4px 0}
+.pitch>svg{position:absolute;left:0;top:0;width:100%;height:calc(100% - 78px)}
+.row,.benchrow{position:relative;display:flex;justify-content:center;gap:2px}.row{margin-bottom:6px}
+.benchrow{background:#0f3021;margin:0 -4px;padding:8px 4px}
+.p{flex:0 1 84px;min-width:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:center;cursor:pointer;display:flex;flex-direction:column;align-items:center;transition:transform .12s}
+.p:active{transform:scale(.96)}
+.shirt{width:32px;height:30px;margin:5px auto 5px;border-radius:7px 7px 5px 5px;background:var(--c,#ddd);position:relative}
+.shirt.img{width:44px;height:40px;margin:0 auto;border-radius:0;background-color:transparent;background-size:contain;background-repeat:no-repeat;background-position:center}
+.benchrow .shirt.img{width:32px;height:29px}
+.p .n{max-width:100%;padding:0 5px;border-radius:4px;background:var(--chalk);color:var(--bg);font-size:13px;line-height:18px;font-weight:700;font-stretch:80%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.benchrow .p .n{background:none;color:var(--chalk);line-height:17px}
+.p.mine .n,.benchrow .p.mine .n{background:var(--acc);color:#08213a}
+.p .o{font-size:12px;line-height:16px;color:#d2e3d9;white-space:nowrap}.p .x{font-size:17px;line-height:19px;font-weight:700}.benchrow .x{font-size:14px;line-height:17px}
+.cb{position:absolute;top:5px;right:-10px;width:22px;height:17px;border-radius:3px;transform:rotate(-24deg);background:var(--band);color:#1c1600;font-size:13px;line-height:17px;font-weight:800;text-align:center}.cb.v{background:var(--chalk);color:#111}
+.al{position:absolute;top:0;left:-9px;width:17px;height:17px;border-radius:50%;background:var(--neg);color:#2b1600;font-size:12px;line-height:17px;font-weight:800;text-align:center}
+.wk{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--surface);border-radius:var(--r);padding:12px 14px;margin:8px 0;text-decoration:none;min-height:44px}
+.wk span{display:block;font-size:14px;color:var(--muted)}.wk i{font-style:normal;font-size:18px;font-weight:700;color:var(--acc);white-space:nowrap}
+/* Panel nerifrån: ändra en spelare i laget */
+.sheet{position:fixed;inset:0;z-index:40;background:rgba(4,8,7,.66);display:flex;align-items:flex-end;justify-content:center}.sheet[hidden]{display:none}
+.sh-in{width:100%;max-width:640px;max-height:88vh;overflow-y:auto;background:var(--surface);border-radius:22px 22px 0 0;padding:16px 16px calc(env(safe-area-inset-bottom) + 18px);animation:shin .18s ease-out}
+@keyframes shin{from{transform:translateY(24px)}to{transform:none}}
+.sh-h{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}.sh-h h2{margin:0;font-size:22px;font-stretch:90%}
+.sh-x{width:44px;height:44px;flex:none;border:0;background:none;color:inherit;font-size:26px;line-height:1;cursor:pointer}
+.fact{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0;font-size:13px;color:var(--muted)}.fact b{display:block;font-size:20px;color:var(--chalk)}
+.acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.act{min-height:48px;border:0;border-radius:12px;background:var(--surface-2);color:var(--chalk);font:700 15px var(--body);cursor:pointer}.act.c{background:var(--band);color:#1c1600}.act.l{width:100%;background:none;box-shadow:inset 0 0 0 1px #44524d}.act:disabled{opacity:.55;cursor:default}
+.sw{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:48px;margin:0 0 6px;padding:0 14px;border:0;border-radius:12px;background:var(--surface-2);color:var(--chalk);font:inherit;cursor:pointer}.sh-in .s{margin:0 0 8px}
+/* Risknivå */
+.risk{margin:14px 0 4px}.risk-h{font-size:15px;font-weight:700;margin:0 2px 8px}
+.riskb{display:none;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;padding:4px;border-radius:14px;background:var(--surface)}.js .riskb{display:grid}
+.riskb button{min-height:46px;border:0;border-radius:11px;background:none;color:var(--chalk);font:700 15px/1 var(--body);cursor:pointer}
+.riskb button[aria-pressed=true]{background:var(--chalk);color:var(--bg)}
+.riskb .tip{font:700 12px/1 var(--body);margin-left:6px;padding:3px 6px;border-radius:9px;background:var(--acc);color:#08213a}
+.risk-t{font-size:14px;margin:8px 2px 0}
+button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,.p:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+/* Menyn */
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 68px;align-items:center;padding:0 max(8px,env(safe-area-inset-left)) env(safe-area-inset-bottom);background:#151c1a}
+.tabbar a{display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;height:var(--tabh);text-decoration:none;font-size:13px;font-weight:600;color:#96a39d;min-width:0}
+.tabbar svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}.tabbar a.on{color:var(--chalk)}
+.rk{display:none}.risk-A .rk-A,.risk-B .rk-B,.risk-C .rk-C{display:block}.big3 b span.rk{display:none;font:inherit;color:inherit;margin:0}.risk-A span.rk-A,.risk-B span.rk-B,.risk-C span.rk-C,.risk-A .big3 b .rk-A,.risk-B .big3 b .rk-B,.risk-C .big3 b .rk-C{display:inline}
 .kpi b span.rk{font:inherit;color:inherit;margin:0;display:none}.risk-A .kpi b .rk-A,.risk-B .kpi b .rk-B,.risk-C .kpi b .rk-C{display:inline}
-.risk{margin-top:12px}.risk-h{font-size:var(--t-s);color:var(--muted);margin-bottom:6px}
-.riskb{display:none;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;padding:4px;border:1px solid var(--line2);border-radius:12px;background:var(--surface)}.js .riskb{display:grid}
-.riskb button{position:relative;min-height:46px;border:0;border-radius:9px;background:none;color:var(--chalk);font:700 17px/1 var(--disp);letter-spacing:.04em;cursor:pointer}
-.riskb button[aria-pressed=true]{background:var(--flood);color:#140c00}
-.riskb button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.riskb .tip{font:700 12px/1 var(--body);letter-spacing:0;margin-left:6px;padding:3px 6px;border-radius:9px;background:#174a26;color:#c9f5d3}
-.risk-t{font-size:14px;margin-top:8px;color:var(--chalk)}
 .js #analys .an:not(.on){display:none}.subnav a.on{background:var(--flood);border-color:var(--flood);color:#140c00}
 .jsonly{display:none}.js .jsonly{display:block}.js .nojs,.js .nojs-msg{display:none}.allpp .pp{display:block}
 .pl,.p[data-id]{cursor:pointer}.p[data-id]:focus-visible{outline:2px solid var(--flood);outline-offset:2px;border-radius:6px}
@@ -4649,9 +4656,9 @@ select.inp{-webkit-appearance:none;appearance:none;background-image:linear-gradi
 .rng{display:block;width:100%;height:44px;margin:0;accent-color:var(--acc)}
 .seg2{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;margin-top:10px}
 .seg2 button,.sbtn,.cmp,.dlg .x{font-family:var(--disp);cursor:pointer;color:var(--chalk);border:1px solid var(--line);background:var(--surface-2);transition:transform .12s,background .15s}
-.seg2 button{min-height:44px;border-radius:8px;font-size:15px;font-weight:700;letter-spacing:.05em}
+.seg2 button{min-height:44px;border-radius:8px;font-size:15px;font-weight:700}
 .seg2 button.on{background:var(--flood);color:#140c00;border-color:var(--flood)}
-.sbtn{min-height:44px;min-width:66px;padding:0 12px;border-radius:10px;font-size:14px;font-weight:700;letter-spacing:.05em;text-transform:uppercase}
+.sbtn{min-height:44px;min-width:66px;padding:0 12px;border-radius:10px;font-size:14px;font-weight:700}
 .sbtn.buy{display:block;margin:4px 0 0 auto;background:var(--acc);color:#06140c;border-color:var(--acc)}.sbtn:disabled{opacity:.3;cursor:default}
 .cmp{flex:none;width:44px;height:44px;border-radius:10px;font-size:20px;font-weight:800}.cmp.on{background:var(--flood);color:#140c00;border-color:var(--flood)}
 .seg2 button:active,.sbtn:active,.cmp:active{transform:scale(.95)}
@@ -4662,10 +4669,10 @@ select.inp{-webkit-appearance:none;appearance:none;background-image:linear-gradi
 .tbl td .f{display:inline-block;min-width:36px;margin-right:2px}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
 .cmph{display:flex;justify-content:space-between;align-items:center;gap:10px}.cmph h3{margin:0}
-.subnav{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin:6px -14px 4px;padding:6px 14px;position:sticky;top:0;z-index:6;background:var(--bg)}
+.subnav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:6px 0 4px}
 .subnav::-webkit-scrollbar{display:none}
 .subnav a:focus-visible,.subnav a:active{border-color:var(--flood);color:var(--flood)}
-.subnav a{flex:none;min-height:44px;display:flex;align-items:center;padding:0 15px;border:1px solid var(--line);border-radius:22px;text-decoration:none;font-size:14px;font-weight:650;background:var(--surface)}
+.subnav a{min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:12px;text-decoration:none;font-size:14px;font-weight:600;background:var(--surface);min-width:0}
 #analys .seg{position:static}
 #a-liga,#a-chips,#a-difs,#a-fx,#a-acc,#a-stat,#a-src{scroll-margin-top:64px}
 .t-ok{background:#174a2c;color:#bff5d4}.t-bad{background:#5a1a1a;color:#ffd0d0}
@@ -4681,33 +4688,89 @@ padding:16px 14px calc(18px + env(safe-area-inset-bottom));animation:sheet .24s 
 .dlg .x{flex:none;width:44px;height:44px;border-radius:10px;font-size:26px;line-height:1}
 .dlg .meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .chart{display:block;width:100%;height:auto;margin-top:6px}
-.chart .ax,.chart .grid{stroke:var(--line);stroke-width:1}.chart .b0{fill:#3c454b}.chart .b1{fill:var(--acc)}
-.chart text{fill:var(--muted);font-size:10px;text-anchor:middle;font-family:var(--body)}.chart .v{fill:var(--chalk)}
+.chart .ax,.chart .grid{stroke:var(--line);stroke-width:1}.chart .b0{fill:#3c454b}.chart .b1{fill:#4a9ff0}.chart .b2{fill:#6d7a75}.ln1{fill:none;stroke:#4a9ff0;stroke-width:2.5;stroke-linejoin:round}.pt{fill:#4a9ff0;stroke:var(--surface);stroke-width:2}.hit{fill:transparent;cursor:pointer}.hit.on{fill:rgba(255,255,255,.08)}
+.chart text{fill:var(--muted);font-size:12px;text-anchor:middle;font-family:var(--body)}.chart .v{fill:var(--chalk)}
 .chart .yl{text-anchor:end}.chart .wh{stroke:var(--flood);stroke-width:2}.chart .sep{stroke:var(--muted);stroke-dasharray:3 3}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before,*:after{animation:none !important;transition:none !important}.js .bar i{width:var(--w,0)}}
-@media (max-width:360px){.top h1{font-size:36px}.clock .cd{font-size:27px}.brow .bn{font-size:18px}.kpi b,.big3 b{font-size:19px}.gw{flex-basis:92%}.p .n{font-size:11px}.lt>summary,.lt-h{grid-template-columns:26px 1fr 46px 64px}}
-@media (min-width:900px){main{max-width:720px}.top-in{max-width:692px}.tabbar{left:50%;right:auto;width:720px;transform:translateX(-50%);border:1px solid var(--line);border-bottom:0;border-radius:14px 14px 0 0}}
+.cbtn{justify-self:center;width:52px;height:52px;border:0;border-radius:26px;background:var(--acc);color:#08213a;display:none;align-items:center;justify-content:center;cursor:pointer}.js .cbtn{display:flex}.tabbar .cbtn svg{width:26px;height:26px}
+main{overflow-x:clip}.tab,.an,.tab [id]{scroll-margin-top:calc(env(safe-area-inset-top) + 64px)}.capcard .arms i,.gw .xp{font-weight:700}
+html:not(.js) .tabbar{grid-template-columns:repeat(4,1fr)}
+.upd.jsonly{border:0;font-weight:600;font-family:var(--body);cursor:pointer;white-space:nowrap}.upd.ok{background:#17324a;color:#a9d7ff}
+.btn2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 0}
+.act.g{background:var(--acc);color:#08213a}.act.on{box-shadow:inset 0 0 0 2px var(--acc)}
+.kr{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:60px;padding:8px 0;border-top:1px solid var(--line)}.kr>div{min-width:0}.kr b{display:block;font-size:16px}.kr span{display:block;font-size:14px;color:var(--muted)}
+.kr button{flex:none;min-height:44px;min-width:104px;padding:0 12px;border:0;border-radius:12px;background:var(--surface-2);color:var(--chalk);font:700 14px var(--body);cursor:pointer}.kr button[aria-pressed=true]{background:var(--acc);color:#08213a}
+.kr.w span{color:var(--neg)}
+.sv{background:var(--surface-2);border-radius:14px;padding:14px;margin:0 0 10px}.sv .q{font-size:13px;color:var(--muted)}.sv h3{margin:3px 0 4px;font-size:18px}.sv p{margin:0 0 6px;font-size:15px;line-height:1.45}
+.sv .x0{margin:8px 0 0;display:grid;grid-template-columns:84px minmax(0,1fr);gap:6px 10px;font-size:14px;line-height:1.4}.sv dt{color:var(--muted)}.sv dd{margin:0}
+.qs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.qs button{min-height:44px;padding:0 14px;border:0;border-radius:22px;background:#17324a;color:#cfe7ff;font:600 14px var(--body);cursor:pointer}
+.ask{display:flex;gap:8px;margin:0 0 12px}.ask input{flex:1;min-width:0;height:48px}.ask button{flex:none;height:48px;padding:0 16px;border:0;border-radius:12px;background:var(--acc);color:#08213a;font:700 15px var(--body);cursor:pointer}
+.db{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px;margin:10px 0 0;text-align:center;font-size:12px;color:var(--muted)}.db b{display:block;font-size:14px;color:var(--chalk)}.db i{display:block;height:34px;position:relative;margin:4px 0}.db i:after{content:"";position:absolute;left:15%;right:15%;bottom:0;height:var(--h);min-height:2px;border-radius:3px;background:var(--acc)}.db .m i:after{background:var(--neg)}
+.vs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}.vs div{background:var(--surface-2);border-radius:12px;padding:12px;font-size:13px;color:var(--muted)}.vs b{display:block;font-size:22px;color:var(--chalk)}.vs .on{box-shadow:inset 0 0 0 2px var(--acc)}
+.cb-r{display:grid;grid-template-columns:52px minmax(0,1fr) 48px;gap:10px;align-items:center;min-height:30px;font-size:14px;color:var(--muted)}.cb-r b{text-align:right;color:var(--chalk)}.cb-r.on span{color:var(--acc);font-weight:700}.cb-r .bar{margin:0}.cb-r.sp .bar i{background:#6d7a75}.cb-r.on .bar i{background:var(--acc)}.cb-r .bar i{background:#4c86b8}
+.dlg-in{max-height:100vh;height:100%;border-radius:0;border:0;padding-top:calc(env(safe-area-inset-top) + 12px)}
+.mt{align-items:center}.mt-r{display:flex;align-items:center;gap:6px;flex:none}.mt-x em{font-style:normal;font-weight:700;color:var(--acc)}
+.fbtn{min-height:44px;padding:0 10px;border:0;border-radius:12px;background:var(--surface);color:var(--chalk);font:700 14px var(--body);cursor:pointer;white-space:nowrap}.fbtn i{font-style:normal;color:var(--muted)}
+.ver{background:#17324a;border-radius:14px;padding:6px 6px 2px;margin:0 0 8px}.vseg{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.vseg button{min-height:44px;border:0;border-radius:10px;background:none;color:#cfe7ff;font:600 14px var(--body);cursor:pointer}.vseg [aria-pressed=true]{background:var(--acc);color:#08213a}
+.vtx{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 0 0 8px;font-size:14px}.vtx button{min-height:44px;padding:0 10px;border:0;background:none;color:#a9d7ff;font:700 14px var(--body);cursor:pointer}
+.ver .why{border:0;background:none;margin:0;padding:0 8px}.ver .why summary{min-height:44px}.ver .tbl td,.ver .tbl th{border-color:#2b4c69;color:#dcebf8}.wrapcell2{white-space:normal!important}.ver .note{color:#b9d3e8}
+.pitch.own-v{box-shadow:0 0 0 2px var(--acc)}
+.p .x small{font-size:12px;font-weight:500;color:#c4d8cd;margin-left:3px}.p .x small.lo{color:var(--neg);font-weight:700}
+.p .n.t1{font-size:12px;font-stretch:75%;padding:0 3px}.p .n.t2,.benchrow .p .n.t2{white-space:normal;overflow-wrap:anywhere;line-height:14px;padding:2px 3px}
+.dd{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:0}
+.al{box-shadow:0 0 0 2px var(--turf)}.al.x{background:#ff8a5c}
+.prio{padding:2px 14px}.pr{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:8px 0;border:0;border-top:1px solid var(--line);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}.pr:first-child{border-top:0}
+.pr>i{flex:none;width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-style:normal;font-weight:800;font-size:15px;background:var(--surface-2);color:var(--chalk)}.pr.w>i{background:var(--neg);color:#2b1600}.pr.b>i{background:var(--acc);color:#08213a}.pr.c>i{background:var(--band);color:#1c1600}
+.pr>span{flex:1;min-width:0}.pr b{display:block;font-size:16px}.pr small{display:block;font-size:13px;color:var(--muted);line-height:1.35}.pr em{font-style:normal;font-weight:700;font-size:17px}.pr.w em{color:var(--neg)}.pr.b em{color:var(--acc)}
+.kap .in>.rk>h2{display:none}.kap .capcard{border:0;padding:0;margin:0}.sw.on{box-shadow:inset 0 0 0 2px var(--acc)}
+.huv{border:1px solid rgba(140,202,255,.55)}.hl{display:flex;justify-content:space-between;align-items:center;gap:8px}.tag2{background:var(--acc);color:#08213a;font-weight:700;font-size:13px;border-radius:8px;padding:4px 9px}.huv>h2{display:block;margin:12px 0 2px;font-size:22px;line-height:1.2}
+.hx{display:flex;align-items:baseline;gap:8px;margin-bottom:10px;flex-wrap:wrap}.hx b{font-size:28px;color:var(--acc)}.hx span{font-size:14px;color:var(--muted)}
+.mv{display:flex;align-items:center;gap:10px;width:100%;min-height:58px;padding:8px 12px;margin:0 0 6px;border:0;border-radius:12px;background:var(--surface-2);color:inherit;font:inherit;text-align:left;cursor:pointer}.mv>i{font-style:normal;font-weight:800;font-size:13px;width:26px}.mv.o>i{color:var(--neg)}.mv.i>i{color:var(--acc)}.mv>span{flex:1;min-width:0}.mv b{font-size:17px}.mv small{display:block;font-size:13px;color:var(--muted)}.mv small b{font-size:13px}.mv em{font-style:normal;font-weight:700;font-size:18px;text-align:right}.mv em small{font-weight:500;font-size:12px}
+.cmp2 td{padding:7px 6px}.yl2{margin:6px 0 0;padding:0 0 0 18px;font-size:14px;line-height:1.5}.yl2 li{margin:0 0 3px}.fact.f3{grid-template-columns:repeat(3,minmax(0,1fr))}.fact.f3 b{font-size:17px;white-space:nowrap}
+.sk{display:inline-flex;gap:3px;margin-right:6px;vertical-align:1px}.sk i{width:6px;height:12px;border-radius:2px;background:#44524d}.sk1 i:nth-child(-n+1){background:var(--neg)}.sk2 i:nth-child(-n+2){background:var(--chalk)}.sk3 i{background:var(--acc)}
+.alt summary>span{flex:1;min-width:0}.alt summary b{font-size:16px}.alt summary small{display:block;margin:2px 0 0;font-size:13px}.alt summary small b{font-size:13px}.alt summary em{font-style:normal;font-weight:700;font-size:17px}.alt.on{border-color:var(--acc)}.btn2.one{grid-template-columns:1fr}
+.cb-r.w{grid-template-columns:104px minmax(0,1fr) 46px}.cb-r.w>b:nth-child(2){grid-column:2/-1}.cb-r.w>span{line-height:1.25}#dec .cb-r.w{grid-template-columns:minmax(0,1fr) auto}#dec .cb-r.w>b:nth-child(2){grid-column:auto}.cb-r.mi .bar i{background:var(--neg)}
+.fig .chart{max-width:560px}.fig .rd{font-size:14px;font-weight:600;min-height:21px;margin-top:4px}.lg{display:flex;gap:16px;font-size:13px;color:var(--muted)}.lg i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}.k1{background:#4a9ff0}.k3{background:#6d7a75}.lg .k2{height:3px;border-radius:0;background:var(--chalk);vertical-align:4px}
+.dv{display:grid;grid-template-columns:44px minmax(0,1fr) 38px;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}.dv:first-child{border-top:0}.dv b{display:block;font-size:14px;color:var(--chalk);font-weight:600}.dv div{position:relative;padding-bottom:10px}.dv i{position:absolute;bottom:0;left:50%;width:var(--w);height:6px;border-radius:0 3px 3px 0;background:#4a9ff0}.dv.m i{left:auto;right:50%;background:var(--neg);border-radius:3px 0 0 3px}.dv div:after{content:"";position:absolute;left:50%;bottom:-2px;height:10px;width:1px;background:#6d7a75}.dv em{font-style:normal;font-weight:700;font-size:15px;text-align:right;color:var(--chalk)}
+.kv2{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:48px;padding:6px 0;border-top:1px solid var(--line)}.kv2:first-child{border-top:0}.kv2 span{display:block;font-size:13px;color:var(--muted)}.kv2 em{font-style:normal;font-weight:700;font-size:18px}
+.sq{display:grid;grid-template-columns:104px minmax(0,1fr) 44px;gap:8px;align-items:end;width:100%;min-height:48px;padding:6px 0;border:0;border-top:1px solid var(--line);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}.sq.hd{min-height:0;border:0;font-size:12px;color:var(--muted);cursor:default}.sq b{font-size:14px;overflow:hidden;text-overflow:ellipsis}.sq em{font-style:normal;font-weight:700;text-align:right}.sq.hd em{font-weight:500}
+.spk{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:3px;height:36px;align-items:end}.spk i{height:var(--h);min-height:2px;background:#4a9ff0;border-radius:2px 2px 0 0;position:relative;max-height:22px}.spk i.z{background:#55625d}.spk u{position:absolute;bottom:100%;left:-4px;right:-4px;text-align:center;text-decoration:none;font-style:normal;font-size:12px;line-height:13px;color:var(--muted)}
+.sv .mx{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;margin:10px 0}.mx div{background:var(--surface);border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.3;color:var(--muted)}.mx b{display:block;font-size:22px;color:var(--chalk);margin-bottom:2px}.mx b.neg{color:var(--neg)}
+.ln{display:flex;align-items:flex-start;gap:8px;font-size:14px;line-height:1.4;margin:8px 0}.ln b{display:inline}.ln .sk{margin:3px 0 0;flex:none}.rk1>i{flex:none;width:18px;height:18px;margin-top:1px;border-radius:50%;background:var(--neg);color:#2b1600;font-style:normal;font-weight:800;font-size:12px;line-height:18px;text-align:center}
+.als{display:flex;flex-wrap:wrap;gap:8px}.als>*{min-height:48px;padding:7px 12px;border:0;border-radius:12px;background:var(--surface);color:inherit;font:inherit;text-align:left}.als button{cursor:pointer;box-shadow:inset 0 0 0 1px #44524d}.als b{display:block;font-size:14px}.als small{display:block;font-size:13px;color:var(--muted)}
+.bs{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.bs .act{min-height:44px;padding:0 14px;background:#17324a;color:#cfe7ff;font-size:14px}.qs.f{margin:0 0 12px}.qs.f button{background:none;box-shadow:inset 0 0 0 1px #3c668a}.sv0{background:var(--surface-2);border:0}.sv0 summary small{display:block;margin:0}
+.ph{display:flex;align-items:center;gap:12px;min-width:0}.ph .shirt{margin:0;flex:none}.pf{margin:14px 0 10px}.pf>div{background:var(--surface);border-radius:12px;padding:10px 6px;text-align:center}.pf b{font-size:22px}.pf>div:first-child b{color:var(--acc)}
+.nx{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px;text-align:center}.nx small{display:block;font-size:12px;color:var(--muted);margin-bottom:3px}.nx b{display:block;margin-top:3px;font-size:15px}
+.wy{list-style:none;margin:0;padding:0;font-size:15px;line-height:1.35}.wy li{display:flex;gap:10px;align-items:flex-start;padding:5px 0}.wy i{flex:none;width:20px;height:20px;border-radius:50%;font-style:normal;font-weight:800;font-size:14px;line-height:20px;text-align:center}.wy .u{background:var(--acc);color:#08213a}.wy .n{background:var(--neg);color:#2b1600}.wy .q{box-shadow:inset 0 0 0 2px #8b9892;color:var(--chalk)}
+.tl{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:6px;margin-left:0!important;margin-right:0!important;padding-left:0!important;padding-right:0!important;overflow:visible!important}.tl .tile{min-width:0;width:auto}
+@media (max-width:360px){.p .n{font-size:12px;padding:0 3px;font-stretch:75%}.gw{flex-basis:92%}.lt>summary,.lt-h{grid-template-columns:26px 1fr 46px 64px}.mt-x b{font-size:34px}.mseg span{padding:0 4px}.mt-x span{font-size:12px}}
+@media (min-width:700px){.p{flex-basis:104px}.dlg{align-items:center}.dlg-in{height:auto;max-height:92vh;border-radius:18px}.sheet{align-items:center}.sh-in{border-radius:22px}main{padding-left:24px;padding-right:24px}.top{padding-left:24px;padding-right:24px}}
+@media (min-width:1000px){main{max-width:1080px;margin-left:max(200px,calc(50% - 440px));margin-right:24px}.top{padding-left:max(224px,calc(50% - 416px))}.top-in{max-width:1032px;margin:0}
+.duo{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px;align-items:start}.duo>div>h2:first-child,.duo>div>.rk>h2:first-child{margin-top:4px}
+.tabbar{top:0;bottom:0;right:auto;width:176px;display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:76px 12px 24px}.tabbar a{flex-direction:row;justify-content:flex-start;gap:12px;height:48px;padding:0 14px;border-radius:12px;font-size:15px}.tabbar a.on{background:var(--surface-2)}.cbtn{margin-top:auto;align-self:flex-start}}
 """
 
 JS = r"""
 (function(){
 var d=document,root=d.documentElement;root.classList.add('js');
-var tabs=['ov','lag','byten','spelare','analys'],cur=null,inited={};
-var links=[].slice.call(d.querySelectorAll('.tabbar a')),line=d.querySelector('.tabline');
+var tabs=['lag','byten','spelare','analys'],cur=null,inited={};
+var links=[].slice.call(d.querySelectorAll('.tabbar a'));
 function countUp(el){var to=parseFloat(el.getAttribute('data-count'));if(isNaN(to))return;var suf=el.getAttribute('data-suffix')||'';
  var dec=(el.getAttribute('data-count').split('.')[1]||'').length,t0=null;
  if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
  function step(t){if(!t0)t0=t;var p=Math.min(1,(t-t0)/600),e=1-Math.pow(1-p,3);el.textContent=(to*e).toFixed(dec)+suf;if(p<1)requestAnimationFrame(step);}
  requestAnimationFrame(step);}
 function show(id,anchor){
- if(tabs.indexOf(id)<0)id='ov';
+ if(tabs.indexOf(id)<0)id='lag';
  var old=cur;cur=id;
  if(!inited[id]&&APP[id]){inited[id]=1;try{APP[id]();}catch(e){var c=d.getElementById(id);if(c)c.insertAdjacentHTML('afterbegin','<div class="warn">Kunde inte visa den här delen ('+String(e).slice(0,80)+').</div>');}}
  tabs.forEach(function(t,k){var s=d.getElementById(t);if(!s)return;s.classList.remove('from-l','from-r');
   if(t===id){s.classList.add('on');if(old){s.classList.add(tabs.indexOf(old)<k?'from-r':'from-l');}
    if(!s.classList.contains('seen')){[].forEach.call(s.querySelectorAll('[data-count]'),countUp);setTimeout(function(){s.classList.add('seen');},30);}}
   else s.classList.remove('on');});
- links.forEach(function(a,k){var on=a.getAttribute('data-t')===id;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');if(on&&line)line.style.setProperty('--ti',k);});
+ links.forEach(function(a,k){var on=a.getAttribute('data-t')===id;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
+ var sc=d.getElementById(id);if(sc&&typeof fitN==='function')setTimeout(function(){fitN(sc);},0);
  if(id==='analys'){var el0=anchor&&d.getElementById(anchor),an=el0&&el0.closest('.an');if(!an&&!d.querySelector('#analys .an.on'))an=d.querySelector('#analys .an');
   if(an){[].forEach.call(d.querySelectorAll('#analys .an'),function(x){x.classList.toggle('on',x===an);});
    [].forEach.call(d.querySelectorAll('#analys .subnav a'),function(a){var on=a.getAttribute('href')==='#'+an.id;a.classList.toggle('on',on);if(on){a.setAttribute('aria-current','true');a.parentNode.scrollLeft=a.offsetLeft-60;}else a.removeAttribute('aria-current');});
@@ -4721,11 +4784,11 @@ function setRisk(k,save){if(!d.querySelector('[data-risk="'+k+'"]'))return;RISK=
  ['A','B','C'].forEach(function(x){root.classList.toggle('risk-'+x,x===k);});
  [].forEach.call(d.querySelectorAll('[data-risk]'),function(b){b.setAttribute('aria-pressed',b.getAttribute('data-risk')===k?'true':'false');});
  if(save)try{localStorage.setItem('fpl-risk',k);}catch(e){}
- if(T){T.model=modelMoves();renderT();}}
+ if(T){T.model=modelMoves();renderT();}if(M)redrawAll();}
 [].forEach.call(d.querySelectorAll('[data-risk]'),function(b){b.addEventListener('click',function(){setRisk(b.getAttribute('data-risk'),true);});});
 function modelMoves(){var A=(P.plans[RISK]||P.plans.A||{}).gw;return A&&A[0]?A[0].mv:[];}
-function route(){var h=(location.hash||'#ov').slice(1),el=h?d.getElementById(h):null;
- if(tabs.indexOf(h)>=0)show(h);else if(el){var t=el.closest('.tab');show(t?t.id:'ov',h);}else show('ov');}
+function route(){var h=(location.hash||'#lag').slice(1),el=h?d.getElementById(h):null;
+ if(tabs.indexOf(h)>=0)show(h);else if(el){var t=el.closest('.tab');show(t?t.id:'lag',h);}else show('lag');}
 function rel(ms){var m=Math.round(ms/60000);if(m<1)return'nyss';if(m<60)return'för '+m+' min sedan';
  var h=Math.round(m/60);if(h<48)return'för '+h+' h sedan';return'för '+Math.round(h/24)+' dagar sedan';}
 function tick(){
@@ -4734,8 +4797,8 @@ function tick(){
  var dl=d.querySelector('[data-dl]'),c=d.querySelector('[data-cd]');
  if(dl&&c){var s=(Date.parse(dl.getAttribute('data-dl'))-Date.now())/1000;
   dl.classList.toggle('soon',s>0&&s<86400);dl.classList.toggle('crit',s>0&&s<7200);
-  if(s<=0)c.textContent='PASSERAD';else{var dd=Math.floor(s/86400),hh=Math.floor(s%86400/3600),mm=Math.floor(s%3600/60),z=function(n){return(n<10?'0':'')+n;};
-  c.innerHTML=(dd?dd+'<small>D</small> ':'')+z(hh)+'<i class="col">:</i>'+z(mm);}}
+  var dd=Math.floor(s/86400),hh=Math.floor(s%86400/3600),mm=Math.floor(s%3600/60);
+  c.textContent=s<=0?'deadline har passerat':dd?dd+' d '+hh+' h kvar':hh+' h '+mm+' min kvar';}
 }
 
 /* ------------------------------------------------------------------ data och hjälp */
@@ -4810,7 +4873,7 @@ function svgBars(p){var hist=p.h||[],W=340,H=120,pad=18,n=hist.length+NG,bw=(W-8
    '<line x1="'+(cx-5)+'" x2="'+(cx+5)+'" y1="'+y(p.q[2])+'" y2="'+y(p.q[2])+'" class="wh"/><line x1="'+(cx-5)+'" x2="'+(cx+5)+'" y1="'+y(p.q[0])+'" y2="'+y(p.q[0])+'" class="wh"/>';}});
  if(hist.length){var xs=4+hist.length*bw;s+='<line x1="'+xs+'" x2="'+xs+'" y1="6" y2="'+(H-pad)+'" class="sep"/>';}
  return s+'</svg>';}
-var COLS=['#3cf28a','#ffd23f','#4cc3ff','#ff8a3d'];
+var COLS=['#8ccaff','#f3f6f3','#ffb066','#7ddba0'];
 function svgLines(ids){var W=340,H=140,pl=26,pb=18,mx=2;ids.forEach(function(i){PL[i].x.forEach(function(v){mx=Math.max(mx,v);});});mx=Math.ceil(mx);
  function X(k){return pl+(W-pl-10)*(NG>1?k/(NG-1):0.5);}function Y(v){return H-pb-(H-pb-8)*v/mx;}
  var s='<svg class="chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="xP per omgång för valda spelare">';
@@ -4823,27 +4886,43 @@ function svgLines(ids){var W=340,H=140,pl=26,pb=18,mx=2;ids.forEach(function(i){
 
 /* ------------------------------------------------------------------ spelardetalj */
 var dlg=d.getElementById('dlg'),lastFocus=null;
+var PGR=['','målvakter','försvarare','mittfältare','anfallare'];
+function peers(p){return P.pl.filter(function(x){return x.p===p.p&&x.ps>=.5;});}
+function placP(p){var a=peers(p);if(a.indexOf(p)<0)a.push(p);return [a.filter(function(x){return x.xh>p.xh;}).length+1,a.length];}
+function sprP(p){var a=(p.ax||[]).map(function(x){return x[0];}).filter(function(v){return v!=null;});return a.length>1?[Math.min.apply(null,a),Math.max.apply(null,a)]:null;}
+/* Varför högt eller lågt: jämför med ordinarie spelare på samma position. '+' drar upp, '-' drar ner, '?' osäkert */
+function whyP(p){var o=[],a=peers(p),andel=function(f){return a.length?a.filter(function(x){return f(x)<f(p);}).length/a.length:0;},fx=fxAvg(p.t),br=p.br;
+ if(p.ps>=.85)o.push(['+','Startar nästan alltid ('+pctn(p.ps)+')']);else if(p.ps<.6)o.push(['-','Osäker startplats ('+pctn(p.ps)+' startchans)']);
+ if(p.z[0]>=.25)o.push(['-',pctn(p.z[0])+' risk att han inte spelar nästa omgång']);
+ if(p.p>1){var g=andel(function(x){return x.g;});if(g>=.75)o.push(['+','Bland de bästa '+Math.max(1,Math.round((1-g)*100))+' % av '+PGR[p.p]+' i väntade mål och assist ('+p.g.toFixed(2)+' per 90)']);else if(g<=.25)o.push(['-','Få väntade mål och assist ('+p.g.toFixed(2)+' per 90)']);}
+ if(br&&p.p<3&&br[3]>=1.2)o.push(['+','Bra chans till hållen nolla (ger '+br[3].toFixed(1)+' xP)']);if(br&&br[6]>=.7)o.push(['+','Tar ofta poäng för defensiva bidrag ('+br[6].toFixed(1)+' xP)']);
+ if(fx<=2.6)o.push(['+','Lätta matcher framöver (snittsvårighet '+fx.toFixed(1)+' av 5)']);else if(fx>=3.4&&fx<9)o.push(['-','Svåra matcher framöver (snittsvårighet '+fx.toFixed(1)+' av 5)']);
+ for(var k=0;k<NG;k++){var n=(P.fx[p.t][k]||[]).length;if(n===0)o.push(['-','Ingen match i GW'+G[k]]);else if(n>1)o.push(['+','Två matcher i GW'+G[k]]);}
+ var s=sprP(p);if(s&&s[1]-s[0]>=1.5)o.push(['?','Modellerna är oense: '+f1(s[0])+' till '+f1(s[1])+' xP nästa omgång']);if(p.nf)o.push(['?','Ny i klubben, lite underlag']);
+ return o.length?o:[['?','Nära snittet på alla punkter']];}
 function openP(id){var p=PL[id];if(!p||!dlg)return;lastFocus=d.activeElement;
- [].forEach.call(d.querySelectorAll('.p.sel'),function(e){e.classList.remove('sel');});
- [].forEach.call(d.querySelectorAll('.p[data-id="'+id+'"]'),function(e){e.classList.add('sel');});
- var q=p.q,rows='';
+ var q=p.q,rows='',pl=placP(p),br=p.br,tot=br?sum(br.map(Math.abs)):0;
  for(var k=0;k<NG;k++){rows+='<tr><td>GW'+G[k]+'</td><td>'+fxt(p.t,k)+'</td><td class="r"><b>'+f1(p.x[k])+'</b></td><td class="r">'+p.m[k]+'</td><td class="r">'+Math.round(p.z[k]*100)+'%</td></tr>';}
  var wn={'3':'Senaste 3','6':'Senaste 6','säsong':'Säsong','hemma':'Hemma','borta':'Borta'},wr='';
  ['3','6','säsong','hemma','borta'].forEach(function(k){var w=p.w&&p.w[k];if(!w)return;
   wr+='<tr><td>'+wn[k]+'</td><td class="r">'+w[0]+'</td><td class="r">'+w[1]+'</td><td class="r">'+w[2]+'</td><td class="r">'+w[3].toFixed(2)+'</td><td class="r">'+w[4].toFixed(2)+'</td>'+(p.p<4?'<td class="r">'+(w[5]||0).toFixed(1)+'</td>':'')+'</tr>';});
- var pills='<span class="pill">Start <b>'+Math.round(p.ps*100)+'%</b></span><span class="pill">Min GW'+G[0]+' <b>'+p.m[0]+'</b></span>'+
-  (q?'<span class="pill">Golv–tak <b>'+q[0]+'–'+q[2]+'</b></span><span class="pill">10+ <b>'+Math.round(q[3]*100)+'%</b></span>':'')+
+ var pills=(q?'<span class="pill">Golv–tak <b>'+q[0]+'–'+q[2]+'</b></span><span class="pill">10+ <b>'+Math.round(q[3]*100)+'%</b></span>':'')+
   (p.ty?'<span class="pill">Typ <b>'+h(p.ty)+'</b></span>':'')+'<span class="pill">Ägd <b>'+p.o+'%</b></span>'+
   (p.e!=null?'<span class="pill">EO '+h(P.league)+' <b>'+p.e+'%</b></span>':'')+
   '<span class="pill">Säsong <b>'+p.pt+' p · '+p.mi+' min</b></span>'+(p.pr?'<span class="pill">Pris <b class="'+(p.pr>0?'up':'down')+'">'+(p.pr>0?'↑':'↓')+' trolig</b></span>':'');
- dlg.innerHTML='<div class="dlg-in" role="dialog" aria-modal="true" aria-labelledby="dlgt"><div class="dlg-h"><div><h2 id="dlgt">'+h(p.n)+stag(p)+'</h2>'+
-  '<div class="s mut">'+h(P.tname[p.t])+' · '+POSN[p.p]+' · '+mny(p.c)+(p.s!=null&&p.s!==p.c?' (säljpris '+mny(p.s)+')':'')+'</div></div>'+
-  '<button class="x" type="button" aria-label="Stäng">×</button></div>'+(p.nw?'<div class="warn">'+h(p.nw)+'</div>':'')+nfNote(p)+
+ var de=function(t,s,b){return b?'<details><summary>'+t+(s?' <small>'+s+'</small>':'')+'</summary><div class="in">'+b.replace(/^<h3>.*?<\/h3>/,'')+'</div></details>':'';},ic={'+':['u','+'],'-':['n','−'],'?':['q','?']};
+ dlg.innerHTML='<div class="dlg-in" role="dialog" aria-modal="true" aria-labelledby="dlgt"><div class="dlg-h"><div class="ph"><span class="shirt'+(P.im.indexOf(p.t)>=0?' img '+(p.p===1?'g-':'s-')+p.t:'')+'" style="--c:'+P.tc[p.t]+'"></span><div><h2 id="dlgt">'+h(p.n)+stag(p)+'</h2>'+
+  '<div class="s mut">'+h(P.tname[p.t])+' · '+POSN[p.p]+' · '+mny(p.c)+(p.s!=null&&p.s!==p.c?' (säljpris '+mny(p.s)+')':'')+'</div></div></div>'+
+  '<button class="x" type="button" aria-label="Stäng">×</button></div>'+(p.nw?'<div class="warn">'+h(p.nw)+'</div>':'')+
+  '<div class="fact pf"><div><b>'+f1(p.x[0])+'</b>xP GW'+G[0]+'</div><div><b class="'+(p.m[0]<60?'neg':'')+'">'+p.m[0]+'</b>minuter</div><div><b class="'+(p.ps<.6?'neg':'')+'">'+pctn(p.ps)+'</b>startchans</div><div><b>'+p.fo.toFixed(1)+'</b>form</div></div>'+
+  '<div class="nx">'+G.slice(0,N5).map(function(g,k){return '<div><small>GW'+g+'</small>'+fxt(p.t,k)+'<b>'+f1(p.x[k])+'</b></div>';}).join('')+'</div>'+
+  '<h3>Varför det här värdet <small>plats '+pl[0]+' av '+pl[1]+' '+PGR[p.p]+'</small></h3><div class="card"><ul class="wy">'+whyP(p).map(function(x){return '<li><i class="'+ic[x[0]][0]+'" aria-hidden="true">'+ic[x[0]][1]+'</i>'+h(x[1])+'</li>';}).join('')+'</ul>'+
+  (tot?'<div class="s mut" style="margin-top:10px">Så byggs xP för GW'+G[0]+' i egen modell</div>'+br.map(function(v,k){return [P.brk[k],v];}).filter(function(x){return Math.abs(x[1])>=.05;}).sort(function(a,b){return Math.abs(b[1])-Math.abs(a[1]);}).map(function(x){return '<div class="cb-r w'+(x[1]<0?' mi':'')+'"><span>'+h(x[0].charAt(0).toUpperCase()+x[0].slice(1))+'</span><div class="bar"><i style="--w:'+Math.round(100*Math.abs(x[1])/tot)+'%"></i></div><b>'+sgT(x[1])+'</b></div>';}).join('')+(p.ax?'<div class="note">Egen modell är en av '+P.axn.length+' modeller i xP-talet överst, så summan kan skilja.</div>':''):'')+'</div>'+
+  '<h3>Poäng och prognos</h3><div class="card">'+svgBars(p)+'<div class="note">Grå = poäng de senaste omgångarna. Blå = xP framåt. Strecket visar var 8 av 10 utfall väntas hamna.</div></div>'+nfNote(p)+
   '<div class="meta">'+pills+'</div>'+
-  '<h3>Poäng och prognos</h3>'+svgBars(p)+'<div class="note">Grå = verkliga poäng i de senaste omgångarna. Grön = xP framåt. Strecket på första stapeln = golv och tak (P10–P90): 8 av 10 utfall väntas hamna där.</div>'+
-  '<h3>Per omgång</h3><div class="tblw"><table class="tbl"><tr><th>Omg.</th><th>Match</th><th class="r">xP</th><th class="r">Min</th><th class="r">Spelar ej</th></tr>'+rows+'</table></div>'+
-  (wr?'<h3>Statistik</h3><div class="tblw"><table class="tbl"><tr><th>Fönster</th><th class="r">Omg.</th><th class="r">Min</th><th class="r">Poäng</th><th class="r">xG/90</th><th class="r">xA/90</th>'+(p.p<4?'<th class="r">DC/90</th>':'')+'</tr>'+wr+'</table></div><div class="note">Från FPL:s data per omgång. Hemma och borta gäller hela säsongen.</div>':'')+
-  axTable(p)+ssTable(p)+fcTable(p)+
+  de('Alla omgångar','xP, minuter, risk','<div class="tblw"><table class="tbl"><tr><th>Omg.</th><th>Match</th><th class="r">xP</th><th class="r">Min</th><th class="r">Spelar ej</th></tr>'+rows+'</table></div>')+
+  de('Statistik','form och säsong',wr?'<div class="tblw"><table class="tbl"><tr><th>Fönster</th><th class="r">Omg.</th><th class="r">Min</th><th class="r">Poäng</th><th class="r">xG/90</th><th class="r">xA/90</th>'+(p.p<4?'<th class="r">DC/90</th>':'')+'</tr>'+wr+'</table></div><div class="note">Från FPL:s data per omgång. Hemma och borta gäller hela säsongen.</div>':'')+
+  de('Modellerna','vad varje prognos säger',axTable(p))+de('Statistik per källa','per 90 min',ssTable(p))+de('FPL Cat','minuter och spridning',fcTable(p))+
   '</div>';
  dlg.hidden=false;root.classList.add('modal');var b=dlg.querySelector('.x');if(b)b.focus();}
 function ssTable(p){if(!p.ss||!P.sk)return '';var r='',v=function(x){return x==null?'–':(+x).toFixed(2);};
@@ -4862,12 +4941,293 @@ function fcTable(p){if(!p.fc||!P.fccr)return '';var r='',v=function(x,d){return 
  if(!r)return '';
  return '<h3>FPL Cat <small>minuter och spridning</small></h3><div class="tblw"><table class="tbl"><tr><th>Omg.</th><th class="r">xP</th><th class="r">Min</th><th class="r">Start</th><th class="r">P10–P90</th></tr>'+r+'</table></div>'+
   '<div class="note">'+P.fccr+'. '+h(P.fcat||'')+'</div>';}
-function closeP(){if(!dlg||dlg.hidden)return;dlg.hidden=true;dlg.innerHTML='';root.classList.remove('modal');if(lastFocus&&lastFocus.focus)lastFocus.focus();}
+function closeP(){if(!dlg||dlg.hidden)return;dlg.hidden=true;dlg.innerHTML='';if(!cs||cs.hidden)root.classList.remove('modal');if(lastFocus&&lastFocus.focus)lastFocus.focus();}
 d.addEventListener('click',function(e){var t=e.target;
  if(dlg&&!dlg.hidden){if(t===dlg||t.closest('.x')){closeP();}return;}
- var a=t.closest('[data-id]');if(a&&PL[a.getAttribute('data-id')]&&!t.closest('button')){e.preventDefault();openP(a.getAttribute('data-id'));}});
-d.addEventListener('keydown',function(e){if(e.key==='Escape')closeP();
- if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.p[data-id]')){e.preventDefault();openP(e.target.getAttribute('data-id'));}});
+ var a=t.closest('[data-id]');if(a&&PL[a.getAttribute('data-id')]&&(!t.closest('button')||t.closest('button.p,button.mv,button.p-lnk'))){e.preventDefault();openP(a.getAttribute('data-id'));}});
+d.addEventListener('keydown',function(e){if(e.key==='Escape'){if(dlg&&!dlg.hidden)closeP();else if(sheet&&!sheet.hidden)closeS();else closeC();}});
+
+/* ------------------------------------------------------------------ Mitt lag: förslaget och dina egna ändringar */
+var M=null,METR=[['xp','xP'],['min','Min'],['pris','Pris']];
+function planG(){return ((P.plans[RISK]||P.plans.A||{}).gw||[])[0];}
+/* Beslut (godkänt eller avvisat) sparas i webbläsaren per omgång, risknivå och innehåll: ändras förslaget gäller beslutet inte längre */
+function store(k,v){try{if(v===undefined)return JSON.parse(localStorage.getItem(k)||'{}')||{};localStorage.setItem(k,JSON.stringify(v));}catch(e){}return {};}
+function sigK(what){var g=planG(),L=M&&M.cur||{};return G[0]+RISK+what+JSON.stringify(what==='byte'?[g.mv,g.ch]:what==='chip'?g.ch:what==='kap'?[L.cap,L.vice]:what==='bank'?L.bn:(L.xi||[]).slice().sort());}
+function dec(what){return store('fpl-ok')[sigK(what)]||0;}
+function setDec(what,v){var a=store('fpl-ok'),b={};Object.keys(a).forEach(function(k){if(k.indexOf(G[0]+'')===0)b[k]=a[k];});if(v)b[sigK(what)]=v;else delete b[sigK(what)];store('fpl-ok',b);}
+function squadChip(g){return g.ch==='wildcard'||g.ch==='freehit';}
+/* Valt första drag: huvudförslaget, en annan strategi eller att spara */
+function strat(){return P.as.strat[RISK]||[];}
+function altMv(){var a=dec('byte')<0?store('fpl-alt')[sigK('byte')]:null;return Array.isArray(a)&&a.length&&a.every(function(m){return P.sq.indexOf(m[0])>=0&&PL[m[1]];})?a:null;}
+function curMv(){return dec('byte')<0?altMv()||[]:planG().mv;}
+function pickMv(mv){var g=planG(),same=JSON.stringify(mv)===JSON.stringify(g.mv),a=store('fpl-alt'),b={},k=sigK('byte');Object.keys(a).forEach(function(x){if(x.indexOf(G[0]+'')===0)b[x]=a[x];});
+ if(same||!mv.length)delete b[k];else b[k]=mv;store('fpl-alt',b);setDec('byte',same?1:-1);redrawAll();}
+function squadWith(mv){var s=P.sq.slice();mv.forEach(function(m){s[s.indexOf(m[0])]=m[1];});return s;}
+function recM(){var g=planG();
+ if(g&&M&&dec('byte')<0){var B=bestXI(squadWith(curMv()),0),R0={xi:B.xi,bn:B.bench,cap:B.cap,vice:B.vice,ch:squadChip(g)?null:g.ch,nya:[]};R0.pts=scoreM(R0,R0.ch)-Math.max(0,curMv().length-P.ft)*P.hit;return R0;}
+ return g?{xi:g.xi.slice(),bn:g.bn.slice(),cap:g.c,vice:g.v,pts:g.pts,ch:g.ch,nya:g.mv.map(function(m){return m[1];})}:null;}
+function redrawAll(){loadM();M.view='';renderM();renderD();}
+/* Lagets poäng med samma regler som planen: automatiska byten, vicekapten och chip */
+function scoreM(L,ch){var c=capx(L.cap,L.vice,0)*(ch==='3xc'?2:1);
+ return c+(ch==='bboost'?sum(L.xi.concat(L.bn).map(function(i){return PL[i].x[0];})):autosub(L.xi,L.bn,0));}
+function ptsM(){return M.rec.pts+scoreM(M.cur,M.rec.ch)-scoreM(M.rec,M.rec.ch);}
+function storeM(v){try{if(v===undefined)return JSON.parse(localStorage.getItem('fpl-lag')||'{}')||{};localStorage.setItem('fpl-lag',JSON.stringify(v));}catch(e){return {};}}
+function sameSet(a,b){return a.length===b.length&&a.every(function(i){return b.indexOf(i)>=0;});}
+function loadM(){M.cur=null;var r=recM(),o=storeM()[RISK],all=r.xi.concat(r.bn);M.rec=r;M.info='';
+ var ok=o&&Array.isArray(o.xi)&&Array.isArray(o.bn)&&o.gw===G[0]&&sameSet(o.xi.concat(o.bn),all)&&validM(o.xi)&&o.xi.indexOf(o.cap)>=0&&o.xi.indexOf(o.vice)>=0&&o.cap!==o.vice;
+ if(o&&!ok){if(o.gw===G[0])M.info='Förslaget har fått andra spelare sedan du gjorde dina ändringar, så de togs bort.';var a=storeM();delete a[RISK];storeM(a);}
+ M.cur=ok?{xi:o.xi,bn:o.bn,cap:o.cap,vice:o.vice}:{xi:r.xi.slice(),bn:r.bn.slice(),cap:r.cap,vice:r.vice};}
+function validM(xi){var c={1:0,2:0,3:0,4:0};xi.forEach(function(i){c[PL[i].p]++;});return xi.length===11&&c[1]===1&&c[2]>=3&&c[3]>=2&&c[4]>=1;}
+function changedM(){var r=M.rec,c=M.cur;return c.cap!==r.cap||c.vice!==r.vice||!sameSet(c.xi,r.xi)||c.bn.join()!==r.bn.join();}
+function setM(L){M.cur=L;M.view='';var a=storeM();if(changedM())a[RISK]={gw:G[0],xi:L.xi,bn:L.bn,cap:L.cap,vice:L.vice};else delete a[RISK];storeM(a);M.info='';closeS();renderM();}
+function oppM(p,k){var a=(P.fx[p.t]||[])[k]||[];return a.length?a.map(function(f){return h(f[0])+(f[1]?' (H)':' (B)');}).join(', '):'ingen match';}
+function warnM(p){return p.st!=='a'||p.z[0]>=0.25;}
+function valM(p){return M.m==='min'?p.m[0]+'′':M.m==='pris'?mny(p.c):f1(p.x[0]);}
+function dotM(t,k){var a=(P.fx[t]||[])[k]||[];return a.length?'<i class="dd d'+Math.max.apply(null,a.map(function(f){return f[2];}))+'"></i>':'';}
+function cardM(i,bench){var p=PL[i],L=shown(),img=P.im.indexOf(p.t)>=0,ny=!bench&&M.rec.xi.indexOf(i)<0;
+ return '<button type="button" class="p'+(ny?' mine':'')+'" data-m="'+i+'" aria-label="'+h(p.n)+', '+oppM(p,0)+', '+f1(p.x[0])+' xP'+(i===L.cap?', kapten':i===L.vice?', vicekapten':'')+(warnM(p)?', osäker':'')+'">'+
+  '<span class="shirt'+(img?' img '+(p.p===1?'g-':'s-')+p.t:'')+'" style="--c:'+P.tc[p.t]+'">'+(i===L.cap?'<span class="cb">C</span>':i===L.vice?'<span class="cb v">V</span>':'')+(warnM(p)?'<span class="al'+(p.z[0]>=.75?' x':'')+'">'+(p.z[0]>=.75?'×':'!')+'</span>':'')+'</span>'+
+  '<span class="n">'+h(p.n)+'</span><span class="o">'+dotM(p.t,0)+oppM(p,0)+'</span><span class="x">'+valM(p)+(M.m==='xp'?'<small'+(p.m[0]<60?' class="lo"':'')+'>'+p.m[0]+'′</small>':'')+'</span></button>';}
+/* den version som visas: din, eller förslaget om du valt att titta på det */
+function shown(){return M.view==='rec'?M.rec:M.cur;}
+function riskM(L){return 1-L.xi.reduce(function(a,i){return a*(1-PL[i].z[0]);},1);}
+function formM(L){return [2,3,4].map(function(q){return L.xi.filter(function(i){return PL[i].p===q;}).length;}).join('-');}
+APP.lag=function(){var box=d.getElementById('ml');if(!box||!P||!recM())return;
+ M={m:'xp',view:''};loadM();setTimeout(renderD,0);
+ box.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;
+  if(b.hasAttribute('data-m')){if(M.view==='rec'&&changedM())openP(+b.getAttribute('data-m'));else openS(+b.getAttribute('data-m'));}
+  else if(b.hasAttribute('data-vw')){M.view=b.getAttribute('data-vw');renderM();}
+  else if(b.hasAttribute('data-fm'))openF();
+  else if(b.hasAttribute('data-mm')){M.m=b.getAttribute('data-mm');renderM();}
+  else if(b.hasAttribute('data-mr')){var r=M.rec;setM({xi:r.xi.slice(),bn:r.bn.slice(),cap:r.cap,vice:r.vice});}});
+ renderM();};
+function diffM(){var r=M.rec,c=M.cur,o=[],In=c.xi.filter(function(i){return r.xi.indexOf(i)<0;}),Ut=r.xi.filter(function(i){return c.xi.indexOf(i)<0;});
+ if(formM(r)!==formM(c))o.push(['Formation',formM(r),formM(c)]);
+ if(In.length)o.push(['Elvan',Ut.map(nm).join(', '),In.map(nm).join(', ')]);
+ if(r.cap!==c.cap)o.push(['Kapten',nm(r.cap),nm(c.cap)]);if(r.vice!==c.vice)o.push(['Vice',nm(r.vice),nm(c.vice)]);
+ if(!In.length&&r.bn.join()!==c.bn.join())o.push(['Bänk',r.bn.map(nm).join(', '),c.bn.map(nm).join(', ')]);return o;}
+function verM(diff){if(!changedM())return '';var a=riskM(M.rec),b=riskM(M.cur),v=M.view==='rec',up=b-a>=.005;
+ return '<div class="ver"><div class="vseg" role="group" aria-label="Vilken version visas"><button type="button" data-vw="rec" aria-pressed="'+v+'">Förslaget <b>'+f1(M.rec.pts)+'</b></button><button type="button" data-vw="" aria-pressed="'+!v+'">Din version <b>'+f1(M.rec.pts+diff)+'</b></button></div>'+
+  '<div class="vtx"><span><b class="'+(diff<-.05?'neg':diff>.05?'pos':'')+'">'+(diff<0?'−':'+')+Math.abs(diff).toFixed(1)+' xP</b> mot förslaget · '+(Math.abs(b-a)<.005?'samma risk':'<b class="'+(up?'neg':'pos')+'">'+(up?'högre':'lägre')+' risk</b>')+'</span><button type="button" data-mr="1">Återställ</button></div>'+
+  '<details class="why"'+(M.open?' open':'')+'><summary>Se ändringarna</summary><table class="tbl"><tr><th></th><th>Förslaget</th><th>Din version</th></tr>'+diffM().map(function(x){return '<tr><td>'+x[0]+'</td><td class="wrapcell2">'+h(x[1])+'</td><td class="wrapcell2"><b>'+h(x[2])+'</b></td></tr>';}).join('')+
+  '<tr><td>Risk</td><td>'+Math.round(a*100)+'%</td><td><b>'+Math.round(b*100)+'%</b></td></tr></table><div class="note">Risk = chansen att minst en i elvan inte spelar.</div></details></div>';}
+function renderM(){var box=d.getElementById('ml');if(!box)return;var r=M.rec,diff=scoreM(M.cur,r.ch)-scoreM(r,r.ch),L=shown(),rows='',rec=M.view==='rec'||!changedM(),od=box.querySelector('.ver details');M.open=od&&od.open;
+ [1,2,3,4].forEach(function(q){rows+='<div class="row">'+L.xi.filter(function(i){return PL[i].p===q;}).sort(function(a,b){return PL[b].x[0]-PL[a].x[0];}).map(function(i){return cardM(i);}).join('')+'</div>';});
+ updK();
+ box.innerHTML='<div class="mt"><div class="mt-x"><b>'+f1(rec?r.pts:r.pts+diff)+'</b><span>xP · '+(rec?(dec('byte')<0?'med ditt val':'förslaget'):'<em>din version</em>')+'</span></div><div class="mt-r"><button type="button" class="fbtn" data-fm="1" aria-label="Formation '+formM(L)+', ändra">'+formM(L)+' <i>▾</i></button><div class="mseg" role="group" aria-label="Visa under spelarna">'+
+  METR.map(function(m){return '<button type="button" data-mm="'+m[0]+'" aria-pressed="'+(M.m===m[0])+'"><span>'+m[1]+'</span></button>';}).join('')+'</div></div></div>'+
+  (M.info?'<div class="note">'+M.info+'</div>':'')+verM(diff)+
+  '<div class="pitch'+(rec?'':' own-v')+'">'+LINES+rows+'<div class="benchrow" aria-label="Bänken i inbytesordning">'+L.bn.map(function(i){return cardM(i,1);}).join('')+'</div></div>';
+ fitN(box);renderP();}
+/* långa namn: först smalare bokstäver, sedan två rader. Inget kapas. */
+function fitN(box){[].forEach.call(box.querySelectorAll('.p .n'),function(e){['t1','t2'].forEach(function(c){if(e.scrollWidth>e.clientWidth+1)e.classList.add(c);});});}
+d.addEventListener('toggle',function(e){if(e.target.open)fitN(e.target);},true);
+/* det viktigaste inför deadline: varningar först, sedan byte, kapten och chip */
+function renderP(){var b=d.getElementById('prio');if(!b)return;var g=planG(),L=M.cur,W=L.xi.concat(L.bn).filter(function(i){return warnM(PL[i]);}).sort(function(a,c){return PL[c].z[0]-PL[a].z[0];}),r=[],mv=curMv(),no=dec('byte')<0,q=PL[L.cap].q;
+ W.slice(0,3).forEach(function(i){r.push(['w','!',PL[i].n+(L.xi.indexOf(i)>=0?'':' (bänk)'),PL[i].nw||Math.round(PL[i].z[0]*100)+'% risk att inte spela','data-go="'+i+'"',Math.round(PL[i].z[0]*100)+'%']);});
+ if(W.length>3)r.push(['w','!',(W.length-3)+' till att hålla koll på','Se Deadlinekollen','data-koll="1"','']);
+ r.push(['b','⇄',mv.length?mv.map(function(m){return nm(m[0])+' → '+nm(m[1]);}).join(', '):'Spara bytet',no?(mv.length?'Ditt val i stället för förslaget':'Du har avvisat förslaget'):dec('byte')>0?'Godkänt. Gör bytet hos FPL':mv.length?'Coachens förslag, på 5 omgångar':'Inget byte ger tillräckligt just nu','data-href="#byten"',mv.length&&g.ch!=='freehit'?sgT(gain5(mv)):'']);
+ r.push(['c','C',nm(L.cap)+' kapten','Vice '+nm(L.vice)+(q?' · '+q[0]+'–'+q[2]+' p i 8 av 10 fall':''),'data-ask="Vem ska vara kapten?"',f1(PL[L.cap].x[0])]);
+ var ex=P.as.chips.filter(function(c){return c.till<=G[NG-1];})[0];
+ if(g.ch)r.push(['k','★','Spela '+chipN(g.ch),'Den här omgången','data-href="#a-chips"','']);else if(ex)r.push(['k','★',ex.n+' går ut','Senast GW'+ex.till,'data-href="#a-chips"','']);
+ b.innerHTML='<h2>Viktigast nu</h2><div class="card prio">'+r.map(function(x){return '<button type="button" class="pr '+x[0]+'" '+x[4]+'><i aria-hidden="true">'+x[1]+'</i><span><b>'+h(x[2])+'</b><small>'+h(x[3])+'</small></span><em>'+x[5]+'</em></button>';}).join('')+'</div>';}
+function sgT(v,n){return (v<-.049?'−':'+')+Math.abs(v).toFixed(n==null?1:n);}
+d.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('#prio button');if(!b)return;var i=b.getAttribute('data-go'),a=b.getAttribute('data-ask'),x=b.getAttribute('data-href');
+ if(i)openS(+i);else if(x)location.hash=x;else if(a){ask0(a);}else openC('koll',kollH());});
+function nm(i){return PL[i]?PL[i].n:'?';}
+function chipN(c){var a=P.as.chips.filter(function(x){return x.c===c;})[0];return a?a.n:c;}
+function mvTxt(g){return g.mv.map(function(m){return nm(m[0])+' ut, '+nm(m[1])+' in';}).join(', ');}
+/* Transfers: godkänn eller avvisa, vinst per omgång och byt nu mot spara */
+var N5=Math.min(5,NG);
+function gains(mv){var a=teamRow(P.sq),b=teamRow(squadWith(mv));return b.map(function(v,k){return v-a[k];});}
+/* Lagets extra xP på fem omgångar om inget mer ändras, före minuspoäng. Samma tal överallt i appen. */
+function gain5(mv){return mv.length?sum(gains(mv).slice(0,N5)):0;}
+function agree(mv){var ok=0,n=0;(P.axn||[]).forEach(function(_,m){var s=0,c=0;mv.forEach(function(x){for(var k=0;k<N5;k++){var a=PL[x[1]].ax&&PL[x[1]].ax[m][k],b=PL[x[0]].ax&&PL[x[0]].ax[m][k];if(a!=null&&b!=null){s+=a-b;c++;}}});if(c){n++;if(s>0)ok++;}});return [ok,n];}
+function sakB(mv){var a=agree(mv),g=gain5(mv);return [a[1]&&a[0]===a[1]&&g>=2?3:a[1]&&a[0]*2<=a[1]||g<.5?1:2,a];}
+var SN=['','Låg','Medel','Hög'];
+function dots(n){return '<span class="sk sk'+n+'" aria-hidden="true"><i></i><i></i><i></i></span>';}
+function plus5(x){return sum(x.pts.slice(0,N5));}
+function bankAf(mv){return mv.reduce(function(b,m){return b+(PL[m[0]].s!=null?PL[m[0]].s:PL[m[0]].c)-PL[m[1]].c;},P.bank);}
+function trend(p){return p.pr?'<b class="'+(p.pr>0?'up':'down')+'">'+(p.pr>0?'↑ stiger troligen':'↓ sjunker troligen')+'</b>':'';}
+function stratBody(x,main){var mv=x.mv,g=gains(mv).slice(0,N5),mx=Math.max.apply(null,g.map(Math.abs).concat([.5])),sk=sakB(mv);
+ if(!mv.length)return '<ul class="yl2"><li>'+(P.ft<P.maxft?'Du får ett fritt byte till nästa omgång':'Du har redan flest möjliga fria byten, så det nya går förlorat')+'</li>'+(x.sen.length?'<li>Bästa bytet därefter: '+x.sen[0][1].map(function(m){return h(nm(m[0])+' → '+nm(m[1]));}).join(', ')+' i GW'+x.sen[0][0]+'</li>':'')+'<li>Du hinner se skador och presskonferenser innan du bestämmer dig</li></ul>';
+ return mv.map(function(m,k){var o=PL[m[0]],n=PL[m[1]];return '<div class="mvx">'+[[o,'UT','o'],[n,'IN','i']].map(function(y){var p=y[0];return '<button type="button" class="mv '+y[2]+'" data-id="'+p.i+'"><i>'+y[1]+'</i><span><b>'+h(p.n)+'</b><small>'+h(tsh(p.i))+' · '+mny(y[2]==='o'&&p.s!=null?p.s:p.c)+' '+trend(p)+'</small></span><em>'+f1(sum(p.x.slice(0,N5)))+'<small>xP</small></em></button>';}).join('')+
+   '<table class="tbl cmp2"><tr><th></th><th class="r">'+h(o.n)+'</th><th class="r">'+h(n.n)+'</th></tr><tr><td>Minuter</td><td class="r">'+o.m[0]+'</td><td class="r"><b>'+n.m[0]+'</b></td></tr><tr><td>Startchans</td><td class="r">'+pctn(o.ps)+'</td><td class="r"><b>'+pctn(n.ps)+'</b></td></tr><tr><td>Risk att inte spela</td><td class="r">'+pctn(o.z[0])+'</td><td class="r"><b>'+pctn(n.z[0])+'</b></td></tr></table>'+
+   (x.why[k]&&x.why[k].length?'<div class="s" style="margin-top:10px"><b>Därför</b></div><ul class="yl2">'+x.why[k].map(function(t){return '<li>'+h(t)+'</li>';}).join('')+'</ul>':'')+'</div>';}).join('')+
+  '<div class="s" style="margin-top:10px"><b>Skillnad för laget per omgång</b></div><div class="db">'+g.map(function(v,k){return '<div'+(v<0?' class="m"':'')+'><b>'+sgT(v)+'</b><i style="--h:'+Math.round(100*Math.abs(v)/mx)+'%"></i>GW'+G[k]+'</div>';}).join('')+'</div>'+
+  '<div class="fact f3"><div><b>'+mny(bankAf(mv))+'m</b>bank efter</div><div><b class="'+(x.hits?'neg':'')+'">'+(x.hits?'−'+x.hits*P.hit:'0')+'</b>minuspoäng</div><div><b>'+dots(sk[0])+SN[sk[0]]+'</b>säkerhet'+(sk[1][1]?', '+sk[1][0]+' av '+sk[1][1]+' modeller':'')+'</div></div>'+(x.nar?'<div class="note">'+h(x.nar[1])+'.</div>':'');}
+function mvN(mv){return mv.length?mv.map(function(m){return nm(m[0])+' → '+nm(m[1]);}).join(', '):'Spara bytet';}
+function renderD(){var b=d.getElementById('dec');if(!b||!P||!M)return;var g=planG(),S0=strat(),v=dec('byte'),cur=JSON.stringify(curMv());if(!g)return;
+ var m=S0[0]||{typ:'huvud',mv:g.mv,hits:g.hits,why:((P.as.byt[RISK]||[]).map(function(x){return x[2].slice(1);})),pts:[],sen:[]},big=g.ch==='wildcard'||g.ch==='freehit',top=S0.length?Math.max.apply(null,S0.map(plus5)):0;
+ var open={};[].forEach.call(b.querySelectorAll('details[data-ix]'),function(e){if(e.open)open[e.getAttribute('data-ix')]=1;});
+ b.innerHTML='<div class="card huv"><div class="hl"><span class="tag2">Coachens förslag</span><span class="s mut">GW'+G[0]+' · '+h((P.plans[RISK]||{}).lbl||'')+'</span></div><h2>'+h((g.ch?'Spela '+chipN(g.ch)+(g.mv.length&&!big?': ':''):'')+(big?'':g.mv.length||!g.ch?mvN(g.mv):''))+'</h2>'+
+  (g.mv.length&&!big?'<div class="hx"><b>'+sgT(gain5(g.mv)-m.hits*P.hit)+' xP</b><span>för laget på '+N5+' omgångar'+(m.hits?', efter minuspoäng':'')+'</span></div>':'')+
+  (big?'<div class="s">'+g.mv.length+' byten. Vinst: '+sgT(g.g)+' xP.</div>'+g.mv.map(function(x){return '<div class="kv2"><div><b>'+h(nm(x[0])+' → '+nm(x[1]))+'</b></div><em>'+mny(PL[x[1]].c)+'</em></div>';}).join(''):stratBody(m,1))+
+  '<div class="btn2"><button type="button" class="act'+(v>0?' on':' g')+'" data-dec="1" aria-pressed="'+(v>0)+'">'+(v>0?'Godkänt ✓':'Godkänn')+'</button><button type="button" class="act'+(v<0?' on':'')+'" data-dec="-1" aria-pressed="'+(v<0)+'">'+(v<0?'Avvisat · ångra':'Avvisa')+'</button></div>'+
+  '<div class="note">Bara ett förslag. Du gör själv bytet på FPL:s egen sida, och valet här sparas i den här webbläsaren.</div></div>'+
+  (S0.length>1?'<h2>Två andra vägar</h2>'+S0.slice(1).map(function(x,k){var on=v<0&&cur===JSON.stringify(x.mv),df=plus5(x)-plus5(m);
+   return '<details class="alt'+(on?' on':'')+'" data-ix="'+k+'"'+(open[k]?' open':'')+'><summary><span><b>'+h(mvN(x.mv))+'</b><small>'+(on?'<b class="pos">Ditt val</b> · ':'')+(x.mv.length?sgT(gain5(x.mv)-x.hits*P.hit)+' xP för laget':'behåll laget som det är')+'</small></span><em class="'+(df<-.05?'neg':df>.05?'pos':'mut')+'">'+(Math.abs(df)<.05?'lika':sgT(df))+'</em></summary><div class="in">'+stratBody(x)+
+    '<div class="btn2 one"><button type="button" class="act'+(on?' on':'')+'" data-alt="'+(k+1)+'">'+(on?'Valt · ångra':x.mv.length?'Välj det här i stället':'Spara i stället')+'</button></div></div></details>';}).join('')+
+   '<div class="card"><div class="s"><b>Hela planen, GW'+G[0]+'–'+G[N5-1]+'</b> <span class="mut">med bästa byten efteråt</span></div>'+S0.map(function(x,k){var y=plus5(x);return '<div class="cb-r w'+(k?'':' on')+'"><span>'+(k?h(mvN(x.mv)):'Förslaget')+'</span><b>'+f1(y)+' xP</b></div>';}).join('')+'<div class="note">Talet till höger på varje alternativ är skillnaden mot förslaget här. Allt räknas med samma snabbsökning, efter minuspoäng. Prognoser: små skillnader betyder i praktiken lika bra.</div></div>':'');}
+d.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-dec],[data-alt]');if(!b||!M)return;
+ if(b.hasAttribute('data-alt')){var x=strat()[+b.getAttribute('data-alt')];if(dec('byte')<0&&JSON.stringify(curMv())===JSON.stringify(x.mv)){setDec('byte',0);redrawAll();}else pickMv(x.mv);return;}
+ var v=+b.getAttribute('data-dec');if(dec('byte')===v){setDec('byte',0);redrawAll();}else if(v>0)pickMv(planG().mv);else pickMv([]);});
+
+var LINES='<svg aria-hidden="true" viewBox="0 0 374 420" preserveAspectRatio="none"><g fill="none" stroke="#fff" stroke-opacity=".13" stroke-width="1.5"><path d="M92 0V62H282V0M142 0V24H232V0M152 62a40 30 0 0 0 70 0M0 419H374M127 420a60 52 0 0 1 120 0"/></g></svg>';
+/* panelen för en spelare: kapten, byt med bänken, bänkordning, detaljer */
+var sheet=d.getElementById('sheet'),sFocus=null;
+function swapM(i,o){var L=M.cur,inn=L.xi.indexOf(i)>=0?o:i,ut=inn===i?o:i,xi=L.xi.map(function(x){return x===ut?inn:x;});if(!validM(xi))return null;
+ var cap=L.cap,vice=L.vice,best=function(not){return xi.filter(function(x){return x!==not;}).sort(function(a,b){return PL[b].x[0]-PL[a].x[0];})[0];};
+ if(cap===ut){cap=vice;vice=best(cap);}else if(vice===ut)vice=best(cap);
+ return {xi:xi,bn:L.bn.map(function(x){return x===inn?ut:x;}),cap:cap,vice:vice};}
+function bestForm(a,b,c){var L=M.cur,by={1:[],2:[],3:[],4:[]};L.xi.concat(L.bn).forEach(function(i){by[PL[i].p].push(i);});if(by[2].length<a||by[3].length<b||by[4].length<c)return null;
+ for(var q=1;q<=4;q++)by[q].sort(function(x,y){return PL[y].x[0]-PL[x].x[0];});
+ var xi=by[1].slice(0,1).concat(by[2].slice(0,a),by[3].slice(0,b),by[4].slice(0,c)),o=xi.slice().sort(function(x,y){return PL[y].x[0]-PL[x].x[0];});
+ var cap=xi.indexOf(L.cap)>=0?L.cap:o[0],vice=xi.indexOf(L.vice)>=0&&L.vice!==cap?L.vice:o.filter(function(i){return i!==cap;})[0];
+ return {xi:xi,bn:by[1].slice(1).concat(by[2].slice(a).concat(by[3].slice(b),by[4].slice(c)).sort(function(x,y){return PL[y].x[0]-PL[x].x[0];})),cap:cap,vice:vice};}
+function openF(){M.view='';var now=scoreM(M.cur,M.rec.ch),L=[];[3,4,5].forEach(function(a){[2,3,4,5].forEach(function(b){var c=10-a-b;if(c<1||c>3)return;var n=bestForm(a,b,c);if(n)L.push([a+'-'+b+'-'+c,n,scoreM(n,M.rec.ch)-now]);});});L.sort(function(x,y){return y[2]-x[2];});M.forms=L;sFocus=null;
+ sheet.innerHTML='<div class="sh-in" role="dialog" aria-modal="true" aria-labelledby="sht"><div class="sh-h"><div><h2 id="sht">Formation</h2><div class="s mut">Bästa elvan i varje uppställning, mot laget du har nu</div></div><button type="button" class="sh-x" data-s="x" aria-label="Stäng">×</button></div><div style="margin-top:12px">'+
+  L.map(function(x,k){var on=x[0]===formM(M.cur);return '<button type="button" class="sw'+(on?' on':'')+'" data-f="'+k+'"><span>'+x[0]+(on?' · nu':'')+(x[0]===formM(M.rec)?' · förslaget':'')+'</span><b>'+sg(x[2])+' xP</b></button>';}).join('')+'</div></div>';
+ sheet.hidden=false;root.classList.add('modal');sheet.querySelector('.sh-x').focus();}
+function openS(i){var p=PL[i],L=M.cur,ch=M.rec.ch,now=scoreM(L,ch),inXi=L.xi.indexOf(i)>=0;sFocus=i;
+ var sw=(inXi?L.bn:L.xi).map(function(o){var n=swapM(i,o);return n&&{o:o,d:scoreM(n,ch)-now};}).filter(Boolean).sort(function(a,b){return b.d-a.d;}).slice(0,5);
+ var cd=function(c,v){return sg(scoreM({xi:L.xi,bn:L.bn,cap:c,vice:v},ch)-now);},k=L.bn.indexOf(i),up=!inXi&&p.p!==1&&k>0&&PL[L.bn[k-1]].p!==1;
+ sheet.innerHTML='<div class="sh-in" role="dialog" aria-modal="true" aria-labelledby="sht"><div class="sh-h"><div><h2 id="sht">'+h(p.n)+stag(p)+'</h2><div class="s mut">'+h(P.tname[p.t])+' · '+POSN[p.p]+' · '+mny(p.c)+' · '+oppM(p,0)+'</div></div><button type="button" class="sh-x" data-s="x" aria-label="Stäng">×</button></div>'+
+  (p.nw?'<div class="warn">'+h(p.nw)+'</div>':'')+
+  '<div class="fact"><div><b>'+f1(p.x[0])+'</b>xP</div><div><b>'+p.m[0]+'</b>minuter</div><div><b>'+Math.round(p.ps*100)+'%</b>startchans</div><div><b>'+(p.q?p.q[0]+'–'+p.q[2]:'–')+'</b>8 av 10 utfall</div></div>'+
+  (inXi?'<div class="acts"><button type="button" class="act c" data-s="c"'+(i===L.cap?' disabled':'')+'>'+(i===L.cap?'Är kapten':'Kapten '+cd(i,i===L.vice?L.cap:L.vice).replace(/<[^>]+>/g,''))+'</button><button type="button" class="act" data-s="v"'+(i===L.vice?' disabled':'')+'>'+(i===L.vice?'Är vicekapten':'Vicekapten')+'</button></div>':'')+
+  (up?'<button type="button" class="sw" data-s="up"><span>Flytta fram på bänken</span><span>↑</span></button>':'')+
+  '<div class="s mut">'+(sw.length?(inXi?'Byt mot någon på bänken':'Sätt in i elvan i stället för'):'Inget byte ger en tillåten uppställning.')+'</div>'+
+  sw.map(function(w){return '<button type="button" class="sw" data-sw="'+w.o+'"><span>'+h(PL[w.o].n)+'</span><b>'+sg(w.d)+' xP</b></button>';}).join('')+
+  '<button type="button" class="act l" data-s="p">Öppna spelarprofilen</button></div>';
+ sheet.hidden=false;root.classList.add('modal');sheet.querySelector('.sh-x').focus();}
+function closeS(){if(!sheet||sheet.hidden)return;sheet.hidden=true;sheet.innerHTML='';root.classList.remove('modal');
+ var b=d.querySelector('#ml [data-m="'+sFocus+'"]');if(b)b.focus({preventScroll:true});}
+if(sheet)sheet.addEventListener('click',function(e){if(e.target===sheet){closeS();return;}var b=e.target.closest('button');if(!b)return;
+ var a=b.getAttribute('data-s'),L=M.cur,i=sFocus,n={xi:L.xi,bn:L.bn,cap:L.cap,vice:L.vice};e.stopPropagation();
+ if(b.hasAttribute('data-f')){setM(M.forms[+b.getAttribute('data-f')][1]);return;}
+ if(b.hasAttribute('data-sw')){setM(swapM(i,+b.getAttribute('data-sw')));return;}
+ if(a==='x')closeS();
+ else if(a==='p'){closeS();openP(i);}
+ else if(a==='c'){if(L.vice===i)n.vice=L.cap;n.cap=i;setM(n);}
+ else if(a==='v'){if(L.cap===i)n.cap=L.vice;n.vice=i;setM(n);}
+ else if(a==='up'){var k=L.bn.indexOf(i);n.bn=L.bn.slice();n.bn[k]=n.bn[k-1];n.bn[k-1]=i;setM(n);}});
+
+/* ------------------------------------------------------------------ Deadlinekollen */
+var cs=d.getElementById('cs'),csK=null,csF=null,KP=[['elva','Startelva'],['kap','Kapten och vice'],['byte','Byte'],['chip','Chip'],['bank','Bänkordning']];
+function openC(k,html){csK=k;csF=d.activeElement;cs.innerHTML='<div class="sh-in'+(k==='koll'?'':' chat')+'" role="dialog" aria-modal="true" aria-label="'+(k==='koll'?'Deadlinekoll':'Coachen')+'">'+html+'</div>';cs.hidden=false;root.classList.add('modal');cs.querySelector('.sh-x').focus();}
+function closeC(){if(!cs||cs.hidden)return;cs.hidden=true;cs.innerHTML='';root.classList.remove('modal');if(csF&&csF.isConnected)csF.focus({preventScroll:true});}
+function nOk(){return KP.filter(function(x){return dec(x[0])!==0;}).length;}
+function updK(){var b=d.getElementById('dlk'),n=nOk();if(b){b.textContent='Deadlinekoll '+n+'/'+KP.length;b.classList.toggle('ok',n===KP.length);}}
+function kollH(){var g=planG(),L=M.cur,all=L.xi.concat(L.bn),bad=all.filter(function(i){return warnM(PL[i]);}),alla=nOk()===KP.length;
+ var no=dec('byte')<0,form=formM(L),mv=curMv();
+ var tx={elva:form+' · '+f1(ptsM())+' xP'+(changedM()?' · din version':''),kap:nm(L.cap)+', vice '+nm(L.vice),byte:no?(mv.length?'Ditt val: '+mvN(mv):'Avvisat, du sparar bytet'):g.mv.length?mvTxt(g)+(g.hits?' (−'+g.hits*P.hit+' poäng)':''):'Spara bytet',
+  chip:g.ch?'Spela '+chipN(g.ch):'Spela inget chip',bank:L.bn.map(nm).join(', ')};
+ var st=P.as.tid?(Date.now()-Date.parse(P.as.tid))/36e5:0;
+ return '<div class="sh-h"><div><h2>'+(alla?'Allt klart':'Inför omgång '+G[0])+'</h2><div class="s mut">'+(alla?'Gör ändringarna på FPL:s egen sida före deadline.':'Gå igenom punkterna och godkänn dem.')+'</div></div><button type="button" class="sh-x" data-c="x" aria-label="Stäng">×</button></div>'+
+  KP.map(function(x){var v=dec(x[0]);return '<div class="kr"><div><b>'+x[1]+'</b><span>'+h(tx[x[0]])+'</span></div><button type="button" data-k="'+x[0]+'" aria-pressed="'+(v>0)+'">'+(v>0?'Godkänt ✓':v<0?(mv.length?'Eget val':'Avvisat'):'Godkänn')+'</button></div>';}).join('')+
+  '<div class="kr'+(bad.length?' w':'')+'"><div><b>Skador och speltid</b>'+(bad.length?bad.map(function(i){return '<span>'+h(nm(i))+': '+(PL[i].nw?h(PL[i].nw):Math.round(PL[i].z[0]*100)+'% risk att inte spela')+'</span>';}).join(''):'<span>Inga varningar för laget</span>')+'</div></div>'+
+  '<div class="kr"><div><b>Bank och fria byten</b><span>'+mny(no?bankAf(mv):g.bk!=null?g.bk:P.bank)+'m efter bytet · '+P.ft+' fria byten före</span></div></div>'+
+  '<div class="kr'+(st>12||P.as.fel.length?' w':'')+'"><div><b>Data</b><span>Hämtad '+(P.as.tid?rel(Date.now()-Date.parse(P.as.tid)):'–')+(st>12?' · uppdatera före deadline':'')+'</span>'+P.as.fel.map(function(x){return '<span>'+h(x)+'</span>';}).join('')+'</div></div>'+
+  '<div class="btn2"><button type="button" class="act'+(alla?'':' g')+'" data-c="alla">'+(alla?'Börja om':'Godkänn allt')+'</button>'+(P.as.upd?'<a class="act" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="'+h(P.as.upd)+'">Uppdatera data</a>':'<button type="button" class="act" data-c="x">Stäng</button>')+'</div><div class="note">Godkännanden sparas bara i den här webbläsaren. Ändras förslaget behöver du godkänna det igen.</div>';}
+function redrawK(){var s=cs.querySelector('.sh-in'),y=s.scrollTop;s.innerHTML=kollH();s.scrollTop=y;}
+
+/* ------------------------------------------------------------------ Coachen: svarar från sidans egna siffror, bara när du frågar */
+var LOG=[];
+function norm(s){return String(s).toLowerCase().replace(/ß/g,'ss').replace(/ø/g,'o').replace(/æ/g,'ae').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();}
+function pctn(v){return Math.round(v*100)+'%';}
+function models(k,ids,top){var n=0,ok=0;(P.axn||[]).forEach(function(_,m){var best=null,bv=-1;ids.forEach(function(i){var x=PL[i].ax&&PL[i].ax[m]&&PL[i].ax[m][k];if(x!=null&&x>bv){bv=x;best=i;}});if(best!=null&&PL[top].ax&&PL[top].ax[m]&&PL[top].ax[m][k]!=null){n++;if(best===top||PL[top].ax[m][k]>=bv)ok++;}});return [ok,n];}
+function sakH(d0,a){return d0>=.7&&a[0]===a[1]?3:d0<.2||a[0]*2<a[1]?1:2;}
+/* Svar: q fråga, h råd, m [[tal, text, klass]], s säkerhet 1–3, st text, k risk, w varför[], a alternativ [[text, värde, id]], b knappar [[text, typ, värde]], f följdfrågor, c sammanhang */
+function capA(c,q){var L=M.cur,o=L.xi.slice().sort(function(a,b){return PL[b].x[0]-PL[a].x[0];}),b=o.filter(function(i){return i!==c;}),d0=PL[c].x[0]-PL[b[0]].x[0],a=models(0,L.xi,c),p=PL[c],rek=c===M.rec.cap;
+ return {q:q,h:(rek?'Kapten: ':'')+p.n+(rek?'':' som kapten?'),t:rek?'':d0<0?'Han går bra att välja, men '+PL[b[0]].n+' väntas ge mer.':'Han väntas ge mest i laget.',m:[[f1(p.x[0]),'xP, dubblas'],[sgT(d0),'xP mot '+PL[b[0]].n,d0<-.05?'neg':'']],s:sakH(d0,a),st:a[1]?a[0]+' av '+a[1]+' modeller har honom högst i laget':'',
+  k:pctn(p.z[0])+' risk att han inte spelar'+(p.q?'. 8 av 10 utfall: '+p.q[0]+'–'+p.q[2]+' poäng':''),w:rek&&dec('byte')>=0&&P.as.kap[RISK]?P.as.kap[RISK]:[oppM(p,0)+' nästa omgång',p.g.toFixed(2)+' väntade mål och assist per 90 minuter'],
+  a:b.slice(0,3).map(function(i){return [nm(i),f1(PL[i].x[0])+' xP',i];}),b:[['Öppna '+p.n,'p',c]].concat(L.cap===c?[]:[['Gör till kapten i din version','c',c]]),f:['Varför?','Vad är risken?','Vem är näst bäst?'],c:{t:'kap',ids:[c].concat(b.slice(0,2))}};}
+function aKap(q){return capA(M.rec.cap,q);}
+function aByt(q){var g=planG(),x=strat()[0],al=strat().slice(1);
+ if(!g.mv.length)return {q:q,h:g.ch?'Spela '+chipN(g.ch):'Spara bytet',t:'Inget byte ger tillräckligt just nu. Med ett sparat byte har du fler val nästa omgång.',m:[],w:[],a:al.map(function(y){return [mvN(y.mv),sgT(gain5(y.mv)-y.hits*P.hit)+' xP',y.mv.length?y.mv[0][1]:null];}),b:[['Visa i Transfers','h','#byten']],f:['När ska jag spela mina chips?','Vem ska vara kapten?'],c:{t:'byte',ids:al[0]&&al[0].mv.length?[al[0].mv[0][1]]:[]}};
+ var big=squadChip(g),sk=sakB(g.mv),inn=g.mv.map(function(m){return m[1];}),B=P.as.byt[RISK]||[],hits=g.hits*P.hit;
+ return {q:q,h:(g.ch?chipN(g.ch)+': ':'')+(big?g.mv.length+' byten':mvTxt(g)),t:'',m:[[sgT(big?g.g:gain5(g.mv)-hits),big?'xP':'xP på '+N5+' omgångar'],[hits?'−'+hits:'0','minuspoäng',hits?'neg':'']],s:sk[0],st:sk[1][1]?sk[1][0]+' av '+sk[1][1]+' modeller håller med':'',
+  k:inn.slice(0,3).map(function(i){return nm(i)+': '+pctn(PL[i].z[0])+' risk att inte spela';}).join('. '),w:big?[]:[].concat.apply([],B.map(function(b){return b[2].slice(1);})),
+  a:al.map(function(y){return [mvN(y.mv),sgT(plus5(y)-plus5(x))+' xP mot förslaget',y.mv.length?y.mv[0][1]:null];}),b:[['Visa i Transfers','h','#byten']].concat(inn.length===1?[['Öppna '+nm(inn[0]),'p',inn[0]]]:[]),f:['Varför?','Vad är risken?','Finns det alternativ?'],c:{t:'byte',ids:inn}};}
+function aChip(q){var C=P.as.chips;if(!C.length)return {q:q,h:'Inga chips kvar',t:'Du har använt alla chips.',m:[],w:[],a:[],b:[],f:['Ska jag göra ett byte?'],c:{t:'chip',ids:[]}};var n=C.filter(function(c){return c.gw;}).sort(function(a,b){return a.gw-b.gw;})[0],df=n?n.v-n.sp:0;
+ return {q:q,h:n?n.n+' i GW'+n.gw:'Spara alla chips',t:n?'':'Ingen omgång i planen ger mer än chipen väntas vara värda senare.',m:n?[[sgT(n.v),'xP i GW'+n.gw],n.sp?['~'+f1(n.sp),'xP om du väntar']:['–','går ut inom planen']]:[],s:n?(df>=4?3:df>=1.5||!n.sp?2:1):0,st:n?(n.sp&&df<1.5?'skillnaden mot att vänta är liten':'mot att vänta'):'',
+  k:'Dubbel- och blankomgångar läggs in senare och kan ändra planen',w:[],a:C.map(function(c){return [c.n,c.gw?'GW'+c.gw+' ('+sgT(c.v)+')':'spara',null];}),b:[['Se chips omgång för omgång','h','#a-chips']],f:['Ska jag göra ett byte?','Hur klättrar jag i ligan?'],c:{t:'chip',ids:[]}};}
+function aLiga(q){var l=P.as.lig,V=P.as.lv,N={A:'Balans',B:'Säker',C:'Chans'};if(!l)return {q:q,h:'Ingen liga vald',t:'Ligans tabell gick inte att hämta i den här körningen.',m:[],w:[],a:[],b:[],f:[],c:null};var t=l.tip;
+ return {q:q,h:t?(t==='A'?'Håll dig till Balans':'Välj '+N[t]):'Plats '+l.plats+' i '+l.namn,t:t?(t==='A'?'Ingen annan risknivå ger säkert större chans att '+l.mal+'.':f1(l.diff)+' procentenheter större chans att '+l.mal+' än med Balans.'):'',
+  m:[[l.plats+(l.av?' av '+l.av:''),'plats i '+l.namn]].concat(l.led?[[l.led+' p','till ledaren']]:[]),w:l.led?[f1(l.led/Math.max(l.kvar,1))+' poäng mer per omgång än ledaren behövs, '+l.kvar+' omgångar är kvar']:[],k:'Rivalernas byten och alla chips saknas i simuleringen. Jämför nivåerna, lita inte på exakta procent',
+  a:['B','A','C'].filter(function(k){return V[k];}).map(function(k){return [N[k],f1(V[k].vinst)+'% vinst',null];}),b:[['Visa ligan','h','#a-liga']].concat(t&&t!==RISK?[['Byt till '+N[t],'r',t]]:[]),f:['Ska jag göra ett byte?','Vem ska vara kapten?'],c:{t:'liga',ids:[]}};}
+function aSpel(q,i){var p=PL[i],mine=M.cur.xi.concat(M.cur.bn).indexOf(i)>=0||P.sq.indexOf(i)>=0,same=P.pl.filter(function(x){return x.p===p.p&&x.i!==i&&Math.abs(x.c-p.c)<=5&&P.sq.indexOf(x.i)<0;}).sort(function(a,b){return b.xh-a.xh;}).slice(0,3);
+ var g=planG(),out=g.mv.some(function(m){return m[0]===i;}),inn=g.mv.some(function(m){return m[1]===i;}),se=null;
+ if(!out&&!inn)(P.plans[RISK]||P.plans.A).gw.slice(1).forEach(function(x){if(se||x.ch==='freehit')return;x.mv.forEach(function(m){if(m[0]===i)se=[x.gw,'säljer'];else if(m[1]===i)se=[x.gw,'köper'];});});
+ return {q:q,h:p.n+': '+(out?'sälj':inn?'köp':se?(se[1]==='säljer'?'behåll nu, sälj i GW':'köp i GW')+se[0]:mine?'behåll':same.length&&same[0].xh>p.xh+1?'det finns bättre':'ett bra alternativ'),t:out||inn?'Så säger planen för den här omgången.':se?'Planen '+se[1]+' honom i GW'+se[0]+', men det kan ändras.':'',
+  m:[[f1(p.x[0]),'xP mot '+oppM(p,0)],[f1(sum(p.x.slice(0,N5))),'xP på '+N5+' omgångar'],[p.m[0]+'′','minuter väntas']],k:pctn(p.z[0])+' risk att inte spela'+(p.nw?'. '+p.nw:''),w:whyP(p).filter(function(x){return x[0]!=='?';}).map(function(x){return x[1];}).slice(0,3),
+  a:same.map(function(x){return [x.n,f1(sum(x.x.slice(0,N5)))+' xP',x.i];}),b:[['Öppna '+p.n,'p',i]],f:['Varför?','Vad är risken?'].concat(same.length?['Jämför med '+same[0].n]:[]),c:{t:'spel',ids:[i].concat(same.map(function(x){return x.i;}))}};}
+function aJmf(q,a,b){var A=PL[a],B=PL[b],s5=function(p){return sum(p.x.slice(0,N5));};if(s5(B)>s5(A)){var t=A;A=B;B=t;}var df=s5(A)-s5(B);
+ return {q:q,h:A.n+' före '+B.n,t:df<1?'Skillnaden är liten, så båda går bra.':'',m:[[f1(s5(A)),A.n+', xP på '+N5+' omg.'],[f1(s5(B)),B.n+', xP på '+N5+' omg.']],s:df>=4?3:df>=1.5?2:1,st:'skillnad '+f1(df)+' xP',w:[],k:A.n+': '+pctn(A.z[0])+' risk att inte spela. '+B.n+': '+pctn(B.z[0]),
+  a:[],b:[['Öppna '+A.n,'p',A.i],['Öppna '+B.n,'p',B.i]],f:['Vad är risken?'],c:{t:'spel',ids:[A.i,B.i]}};}
+function aSkad(q){var L=M.cur,b=L.xi.concat(L.bn).filter(function(i){return warnM(PL[i]);});return {q:q,h:b.length?b.length+' att hålla koll på':'Inga varningar',t:b.length?'':'Alla 15 är spelklara enligt FPL och väntas få speltid.',m:[],w:b.filter(function(i){return PL[i].nw;}).map(function(i){return nm(i)+': '+PL[i].nw;}),a:b.map(function(i){return [nm(i),pctn(PL[i].z[0])+' risk',i];}),al:'Spelare',b:[],f:['Hur är elvan?','Ska jag göra ett byte?'],c:{t:'skad',ids:b}};}
+function aLag(q){var L=M.cur,x=L.xi.slice().sort(function(a,b){return PL[a].x[0]-PL[b].x[0];}),b=L.bn.filter(function(i){return PL[i].p!==1;}).sort(function(a,c){return PL[c].x[0]-PL[a].x[0];});
+ return {q:q,h:'Elvan ger '+f1(ptsM())+' xP',t:changedM()?'Det gäller din version.':'',m:[[formM(L),'formation'],[pctn(riskM(L)),'risk att någon uteblir']],w:['Elvan är de som ger flest väntade poäng och går att ställa upp ihop','Bänken ligger i den ordning som ger mest om någon uteblir'],a:[[nm(x[0]),'svagast, '+f1(PL[x[0]].x[0])+' xP',x[0]]].concat(b.length?[[nm(b[0]),'närmast in, '+f1(PL[b[0]].x[0])+' xP',b[0]]]:[]),al:'Spelare',b:[['Visa laget','h','#lag']],f:['Vem ska vara kapten?','Är någon skadad?'],c:{t:'lag',ids:[x[0]]}};}
+/* följdfrågor om det senaste svaret */
+function follow(q,n,f){var c=LOG[0]&&LOG[0].c;if(!c)return null;
+ if(f.length===1&&c.ids.length&&f[0]!==c.ids[0]&&/jamfor|\bmot\b|\beller\b|istallet|i stallet|battre/.test(n))return aJmf(q,c.ids[0],f[0]);
+ if(f.length===1&&c.t==='kap'&&M.cur.xi.indexOf(f[0])>=0&&!/byt|salj|kop/.test(n))return capA(f[0],q);
+ if(f.length)return null;
+ var i=c.ids[0],p=PL[i];
+ if(/varfor|motiver|forklara/.test(n)&&p&&(c.t==='kap'||c.t==='byte'||c.t==='spel')){var w=whyP(p);return {q:q,h:'Därför '+p.n,t:'',m:[[f1(p.x[0]),'xP nästa omgång'],[placP(p)[0]+' av '+placP(p)[1],'plats bland '+PGR[p.p]]],w:w.map(function(x){return x[1];}),a:[],b:[['Öppna '+p.n,'p',i]],f:['Vad är risken?','Finns det alternativ?'],c:c};}
+ if(/\brisk/.test(n)&&p&&c.t!=='liga'&&c.t!=='chip'){var q9=p.q,sp=sprP(p);return {q:q,h:'Risken med '+p.n,t:'',m:[[pctn(p.z[0]),'risk att inte spela',p.z[0]>=.25?'neg':'']].concat(q9?[[q9[0]+'–'+q9[2]+' p','8 av 10 utfall']]:[]),w:(p.nw?[p.nw]:[]).concat(sp?['Modellerna ger '+f1(sp[0])+' till '+f1(sp[1])+' xP nästa omgång'+(sp[1]-sp[0]>=1.5?', så prognosen är osäker':'')]:[]).concat(p.m[0]<70?['Väntas bara spela '+p.m[0]+' minuter']:[]),a:[],b:[['Öppna '+p.n,'p',i]],f:['Varför?','Finns det alternativ?'],c:c};}
+ if(/alternativ|annars|nast bast|\bandra\b|nagon annan/.test(n)){if(c.t==='kap'&&c.ids[1])return capA(c.ids[1],q);if(c.t==='spel'&&c.ids[1])return aSpel(q,c.ids[1]);
+  if(c.t==='byte'){var S1=strat().slice(1);if(S1.length)return {q:q,h:mvN(S1[0].mv),t:'Det är nästa väg efter förslaget.',m:S1.map(function(y){return [sgT(plus5(y)-plus5(strat()[0])),mvN(y.mv)+', xP mot förslaget'];}),w:S1[0].mv.length?(S1[0].why[0]||[]):[],a:P.as.alt.slice(0,3).map(function(x){return [nm(x[1])+' → '+nm(x[2]),sgT(gain5([[x[1],x[2]]]))+' xP',x[2]];}),b:[['Visa i Transfers','h','#byten']],f:['Vem ska vara kapten?'],c:{t:'byte',ids:S1[0].mv.length?[S1[0].mv[0][1]]:c.ids}};}}
+ return null;}
+var ORD=' en ett den det de vem vad vilka vilken hur nar var ar om ska jag mitt min mina mot med for till fran i pa av och eller bor kan man sin son sen nu inte byte byta lag laget kapten chip chips liga ligan bank poang ';
+function find(q){var n=' '+norm(q).split(' ').filter(function(w){return ORD.indexOf(' '+w+' ')<0;}).join(' ')+' ',res=[];P.pl.slice().sort(function(a,b){return b.o-a.o;}).forEach(function(p){var f=norm(p.n),l=f.split(' ').pop();if(n.indexOf(' '+f+' ')>=0||(l.length>3&&n.indexOf(' '+l+' ')>=0)){if(!res.some(function(i){var g=norm(PL[i].n);return g===f||g.split(' ').pop()===l;}))res.push(p.i);}});return res;}
+function answer(q){var n=norm(q),f=find(q),fo=follow(q,n,f);if(fo)return fo;
+ if(f.length>1)return aJmf(q,f[0],f[1]);if(f.length)return aSpel(q,f[0]);
+ if(/kapten|captain|armbind|vice/.test(n))return aKap(q);
+ if(/chip|wildcard|free ?hit|bench ?boost|triple/.test(n))return aChip(q);
+ if(/liga|klattr|vinn|ledar|risk|placering|chans/.test(n))return aLiga(q);
+ if(/skad|avstang|frisk|osaker/.test(n))return aSkad(q);
+ if(/byt|kop|salj|transfer|spara/.test(n))return aByt(q);
+ if(/elva|start|bank|uppstall|formation|\blag/.test(n))return aLag(q);
+ return {q:q,h:'Det kan jag inte svara på',t:'Jag svarar bara utifrån sidans egna siffror. Fråga om kapten, byten, chips, ligan, skador eller elvan, eller skriv ett eller två spelarnamn. För andra frågor kan du kopiera frågan till Claude.',m:[],w:[],a:[],b:[],f:['Vem ska vara kapten?','Ska jag göra ett byte?'],c:null};}
+var QS=[['Kapten','Vem ska vara kapten?'],['Byte','Ska jag göra ett byte?'],['Chips','När ska jag spela mina chips?'],['Klättra i ligan','Hur klättrar jag i ligan?'],['Skador','Är någon skadad?']];
+function svH(a){return '<h3>'+h(a.h)+'</h3>'+(a.t?'<p>'+h(a.t)+'</p>':'')+(a.m.length?'<div class="mx">'+a.m.map(function(x){return '<div><b class="'+(x[2]||'')+'">'+h(x[0])+'</b>'+h(x[1])+'</div>';}).join('')+'</div>':'')+
+ (a.s?'<div class="ln">'+dots(a.s)+'<span><b>'+SN[a.s]+' säkerhet</b>'+(a.st?' · '+h(a.st):'')+'</span></div>':'')+(a.k?'<div class="ln rk1"><i aria-hidden="true">!</i><span><b>Risk</b> · '+h(a.k)+'</span></div>':'')+
+ (a.w.length?'<ul class="yl2">'+a.w.map(function(x){return '<li>'+h(x)+'</li>';}).join('')+'</ul>':'')+
+ (a.a.length?'<div class="s mut" style="margin:10px 0 6px">'+(a.al||'Alternativ')+'</div><div class="als">'+a.a.map(function(x){var t='<b>'+h(x[0])+'</b><small>'+h(x[1])+'</small>';return x[2]!=null?'<button type="button" data-p="'+x[2]+'">'+t+'</button>':'<div>'+t+'</div>';}).join('')+'</div>':'')+
+ (a.b.length?'<div class="bs">'+a.b.map(function(x){return '<button type="button" class="act" data-b="'+x[1]+'" data-v="'+h(x[2])+'">'+h(x[0])+'</button>';}).join('')+'</div>':'')+(a.done?'<div class="note"><b>'+h(a.done)+'</b></div>':'');}
+function coachH(){var a=LOG[0];return '<div class="sh-h"><h2>Coachen</h2><button type="button" class="sh-x" data-c="x" aria-label="Stäng">×</button></div>'+
+ '<div aria-live="polite">'+(a?'<div class="sv"><div class="q">'+h(a.q)+'</div>'+svH(a)+'</div>'+(a.f.length?'<div class="qs f">'+a.f.map(function(x){return '<button type="button" data-fq="'+h(x)+'">'+h(x)+'</button>';}).join('')+'</div>':''):'')+'</div>'+
+ '<form class="ask"><input id="cq" class="inp" type="text" autocomplete="off" enterkeyhint="send" aria-label="Skriv en fråga" placeholder="Fråga, eller skriv ett spelarnamn"><button type="submit">Fråga</button></form>'+
+ '<div class="qs">'+QS.map(function(x,k){return '<button type="button" data-q="'+k+'">'+x[0]+'</button>';}).join('')+'</div>'+
+ LOG.slice(1).map(function(a){return '<details class="sv0"><summary><span><small>'+h(a.q)+'</small>'+h(a.h)+'</span></summary><div class="in">'+svH(a)+'</div></details>';}).join('')+
+ '<button type="button" class="act l" data-c="kop">Kopiera frågan och mitt lag till Claude</button><div class="note" id="kopn">Coachen räknar på appens siffror och ger bara förslag. Inget ändras hos FPL och inget skickas härifrån.</div>';}
+function ask0(q){if(!needM())return;LOG=[answer(q)].concat(LOG).slice(0,12);openC('coach',coachH());}
+function ask(q){q=q.trim();if(!q)return;LOG.unshift(answer(q));LOG=LOG.slice(0,12);var s=cs.querySelector('.sh-in');s.innerHTML=coachH();s.scrollTop=0;}
+function teamTxt(){var L=M.cur,g=planG(),row=function(i){var p=PL[i];return '- '+p.n+' ('+P.teams[p.t]+', '+POSN[p.p]+', '+mny(p.c)+'m): xP '+p.x.map(f1).join('/')+', nästa '+oppM(p,0)+', start '+pctn(p.ps)+(p.nw?', '+p.nw:'');};
+ return 'Fråga om mitt FPL-lag: '+(LOG[0]?LOG[0].q:'Vad tycker du om laget och planen?')+'\n\nOmgång '+G[0]+'. xP per omgång GW'+G.join('/')+' (prognoser).\nStartelva:\n'+L.xi.map(row).join('\n')+'\nBänk i ordning:\n'+L.bn.map(row).join('\n')+'\nKapten '+nm(L.cap)+', vice '+nm(L.vice)+'.\nBank '+mny(P.bank)+'m, fria byten '+P.ft+'. Appens förslag: '+(g.mv.length?mvTxt(g):'spara bytet')+(dec('byte')<0?' (jag har valt: '+mvN(curMv())+')':'')+(g.ch?', chip '+chipN(g.ch):'')+'.\nChips kvar: '+(P.as.chips.map(function(c){return c.n+' (GW'+c.fr+'–'+c.till+')';}).join(', ')||'inga')+'.'+(P.as.lig?'\nLiga: plats '+P.as.lig.plats+(P.as.lig.led?', '+P.as.lig.led+' poäng till ledaren':'')+'.':'');}
+function copyT(){var t=teamTxt(),n=d.getElementById('kopn'),ok=function(){n.textContent='Kopierat. Klistra in det i Claude.';},no=function(){var a=d.createElement('textarea');a.value=t;a.className='inp';a.style.height='160px';a.setAttribute('aria-label','Text att kopiera');n.textContent='Markera och kopiera texten:';n.appendChild(a);a.select();};
+ if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(t).then(ok,no);else no();}
+if(cs){cs.addEventListener('click',function(e){if(e.target===cs){closeC();return;}var b=e.target.closest('button');if(!b)return;e.stopPropagation();var a=b.getAttribute('data-c');
+  if(a==='x')closeC();else if(a==='kop')copyT();
+  else if(b.hasAttribute('data-q'))ask(QS[+b.getAttribute('data-q')][1]);
+  else if(b.hasAttribute('data-fq'))ask(b.getAttribute('data-fq'));
+  else if(b.hasAttribute('data-p'))openP(+b.getAttribute('data-p'));
+  else if(b.hasAttribute('data-b')){var ty=b.getAttribute('data-b'),v=b.getAttribute('data-v');
+   if(ty==='p')openP(+v);else if(ty==='h'){closeC();if(location.hash===v)route();else location.hash=v;}
+   else if(ty==='r'){setRisk(v,true);LOG[0].done='Risknivån är bytt här i appen.';LOG[0].b=[];cs.querySelector('.sh-in').innerHTML=coachH();}
+   else if(ty==='c'){v=+v;var L=M.cur;setM({xi:L.xi,bn:L.bn,cap:v,vice:L.vice===v?L.cap:L.vice});LOG[0].done=nm(v)+' är kapten i din version här i appen. Hos FPL ändrar du själv.';LOG[0].b=[['Visa laget','h','#lag']];cs.querySelector('.sh-in').innerHTML=coachH();root.classList.add('modal');}}
+  else if(a==='alla'){var al=nOk()===KP.length;KP.forEach(function(x){if(al)setDec(x[0],0);else if(!dec(x[0]))setDec(x[0],1);});redrawAll();redrawK();}
+  else if(b.hasAttribute('data-k')){var k=b.getAttribute('data-k');setDec(k,dec(k)?0:1);redrawAll();redrawK();var x=cs.querySelector('[data-k="'+k+'"]');if(x)x.focus();}});
+ cs.addEventListener('submit',function(e){e.preventDefault();ask(d.getElementById('cq').value);});}
+function needM(){if(!M&&P){inited.lag=1;APP.lag();}return !!M;}
+(function(){var a=d.getElementById('dlk'),b=d.getElementById('cob');if(a)a.addEventListener('click',function(){if(needM())openC('koll',kollH());});
+ if(b)b.addEventListener('click',function(){if(!needM())return;if(!LOG.length)LOG=[aKap('Vem ska vara kapten?')];openC('coach',coachH());});})();
+
+/* diagram: tryck eller håll över en omgång för att läsa av den */
+function readF(e){var r=e.target.closest&&e.target.closest('.hit');if(!r)return;var f=r.closest('.fig');[].forEach.call(f.querySelectorAll('.hit.on'),function(x){x.classList.remove('on');});r.classList.add('on');f.querySelector('.rd').textContent=r.getAttribute('data-tip');}
+d.addEventListener('click',readF);d.addEventListener('mouseover',readF);
 
 /* ------------------------------------------------------------------ Transfers */
 var T=null;
@@ -4930,7 +5290,7 @@ function renderBuy(open,sq,bank,cl){if(!open.length)return '';
  var q=T.q.trim().toLowerCase(),have={};sq.forEach(function(i){have[i]=1;});
  var budget=bank+(PL[slot].s!=null?PL[slot].s:PL[slot].c);
  var c=P.pl.filter(function(p){return p.p===T.pos&&!have[p.i]&&p.i!==slot&&p.st!=='u'&&p.st!=='n'&&
-  (!q||p.n.toLowerCase().indexOf(q)>=0||P.teams[p.t].toLowerCase().indexOf(q)>=0||P.tname[p.t].toLowerCase().indexOf(q)>=0);});
+  (!q||norm(p.n).indexOf(norm(q))>=0||P.teams[p.t].toLowerCase().indexOf(q)>=0||P.tname[p.t].toLowerCase().indexOf(q)>=0);});
  c.sort(function(a,b){return b.xh-a.xh;});c=c.slice(0,q?30:20);
  var base=sq.slice();open.forEach(function(o){base.push(o);});var b0=sum(teamRow(base));
  c.forEach(function(p){var s2=base.slice();s2[s2.indexOf(slot)]=p.i;p._ef=sum(teamRow(s2))-b0;});
@@ -4941,7 +5301,7 @@ function renderBuy(open,sq,bank,cl){if(!open.length)return '';
    '<div class="r"><b>'+sg(p._ef)+'</b><div class="s mut">effekt</div><button class="sbtn buy" type="button" data-a="buy" data-v="'+p.i+'"'+(ok&&club?'':' disabled')+'>Köp</button></div></div>';}).join('')||'<div class="mut s">Inga träffar.</div>';}
 
 /* ------------------------------------------------------------------ Spelare */
-var S={q:'',pos:0,team:0,price:0,own:100,sort:'xh',n:40,cmp:[]};
+var S={q:'',pos:0,team:0,price:0,own:100,sort:'xh',n:40,cmp:[],fo:0,xp:0,fx:9};
 var SORTS={xh:['xP '+(G.length?'GW'+G[0]+'–'+G[G.length-1]:''),function(p){return p.xh;}],x0:['xP nästa omgång',function(p){return p.x[0];}],
  g:['xGI per 90',function(p){return p.g;}],vf:['xP per miljon',function(p){return p.xh/(p.c/10);}],mi:['Minuter',function(p){return p.mi;}],
  fo:['Form',function(p){return p.fo;}],fx:['Matcher (lättast först)',function(p){return -fxAvg(p.t);}],o:['Ägande',function(p){return p.o;}]};
@@ -4954,13 +5314,16 @@ APP.spelare=function(){var box=d.getElementById('sp');if(!box||!P)return;
   '<div class="ctl2"><div><label class="lbl2" for="spt">Lag</label><select id="spt" class="inp"><option value="0">Alla lag</option>'+teams.map(function(t){return '<option value="'+t+'">'+h(P.tname[t])+'</option>';}).join('')+'</select></div>'+
   '<div><label class="lbl2" for="sps">Sortera</label><select id="sps" class="inp">'+Object.keys(SORTS).map(function(k){return '<option value="'+k+'">'+h(SORTS[k][0])+'</option>';}).join('')+'</select></div>'+
   '<div><label class="lbl2" for="spo">Ägande</label><select id="spo" class="inp"><option value="100">Alla</option><option value="20">Under 20 %</option><option value="10">Under 10 %</option><option value="5">Under 5 %</option><option value="2">Under 2 %</option></select></div>'+
-  '<div><label class="lbl2" for="spp">Maxpris <b id="sppv">'+mny(mxp)+'</b></label><input id="spp" class="rng" type="range" min="38" max="'+mxp+'" step="1" value="'+mxp+'"></div></div></div>'+
+  '<div><label class="lbl2" for="spp">Maxpris <b id="sppv">'+mny(mxp)+'</b></label><input id="spp" class="rng" type="range" min="38" max="'+mxp+'" step="1" value="'+mxp+'"></div></div>'+
+  '<details class="why"><summary>Fler filter</summary><div class="ctl2"><div><label class="lbl2" for="spf">Form</label><select id="spf" class="inp"><option value="0">Alla</option><option value="3">Minst 3</option><option value="5">Minst 5</option><option value="7">Minst 7</option></select></div>'+
+  '<div><label class="lbl2" for="spx">xP per omgång</label><select id="spx" class="inp"><option value="0">Alla</option><option value="2">Minst 2</option><option value="3">Minst 3</option><option value="4">Minst 4</option></select></div>'+
+  '<div><label class="lbl2" for="spg">Matcher</label><select id="spg" class="inp"><option value="9">Alla</option><option value="3">Medel eller lättare</option><option value="2.6">Bara lätta</option></select></div></div></details></div>'+
   '<div id="spc"></div><div id="spl" class="card list"></div><button id="spm" class="btn ghost wide" type="button">Visa fler</button>'+
   '<div class="note">Tryck på ett namn för detaljer. Tryck + för att jämföra 2–4 spelare. xP är prognoser.</div>';
  box.addEventListener('input',function(e){var t=e.target;
   if(t.id==='spq')S.q=t.value;else if(t.id==='spp'){S.price=+t.value;d.getElementById('sppv').textContent=mny(S.price);}
   else return;S.n=40;renderS();});
- box.addEventListener('change',function(e){var t=e.target;if(t.id==='spt')S.team=+t.value;else if(t.id==='sps')S.sort=t.value;else if(t.id==='spo')S.own=+t.value;else return;S.n=40;renderS();});
+ box.addEventListener('change',function(e){var t=e.target;if(t.id==='spt')S.team=+t.value;else if(t.id==='sps')S.sort=t.value;else if(t.id==='spo')S.own=+t.value;else if(t.id==='spf')S.fo=+t.value;else if(t.id==='spx')S.xp=+t.value;else if(t.id==='spg')S.fx=+t.value;else return;S.n=40;renderS();});
  box.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;
   if(b.hasAttribute('data-pos')){S.pos=+b.getAttribute('data-pos');[].forEach.call(box.querySelectorAll('[data-pos]'),function(x){x.classList.toggle('on',x===b);});S.n=40;renderS();}
   else if(b.id==='spm'){S.n+=40;renderS();}
@@ -4968,8 +5331,8 @@ APP.spelare=function(){var box=d.getElementById('sp');if(!box||!P)return;
   else if(b.id==='spcx'){S.cmp=[];renderS();}});
  renderS();};
 function renderS(){var q=S.q.trim().toLowerCase(),fn=SORTS[S.sort][1];
- var L=P.pl.filter(function(p){return (!S.pos||p.p===S.pos)&&(!S.team||p.t===S.team)&&p.c<=S.price&&p.o<S.own+0.0001&&
-  (!q||p.n.toLowerCase().indexOf(q)>=0||P.tname[p.t].toLowerCase().indexOf(q)>=0||P.teams[p.t].toLowerCase()===q);});
+ var L=P.pl.filter(function(p){return (!S.pos||p.p===S.pos)&&(!S.team||p.t===S.team)&&p.c<=S.price&&p.o<S.own+0.0001&&p.fo>=S.fo&&p.xh>=S.xp*NG&&fxAvg(p.t)<=S.fx&&
+  (!q||norm(p.n).indexOf(norm(q))>=0||P.tname[p.t].toLowerCase().indexOf(q)>=0||P.teams[p.t].toLowerCase()===q);});
  L.sort(function(a,b){return fn(b)-fn(a);});
  var lbl={xh:function(p){return f1(p.xh);},x0:function(p){return f1(p.x[0]);},g:function(p){return p.g.toFixed(2);},vf:function(p){return (p.xh/(p.c/10)).toFixed(2);},
   mi:function(p){return p.mi;},fo:function(p){return p.fo.toFixed(1);},fx:function(p){return fxAvg(p.t).toFixed(1);},o:function(p){return p.o+'%';}}[S.sort];
@@ -4995,6 +5358,8 @@ function renderS(){var q=S.q.trim().toLowerCase(),fn=SORTS[S.sort][1];
 
 try{var rs=localStorage.getItem('fpl-risk');if(rs)setRisk(rs,false);}catch(e){}
 window.addEventListener('hashchange',route);route();
+/* öppnas sidan direkt på en annan flik ska förslaget och Deadlinekollen ändå vara klara */
+try{needM();}catch(e){}
 tick();setInterval(tick,60000);
 })();
 """
@@ -5201,7 +5566,7 @@ def badge(D, team):
 
 def shirt_player(D, i, xp, cap=None, vice=None, label=None):
     c = TEAM_COLORS.get(tshort(D, i), "#cfd3dc")
-    badge_ = '<span class="cb arm">C</span>' if i == cap else ('<span class="cb arm v">V</span>' if i == vice else "")
+    badge_ = '<span class="cb">C</span>' if i == cap else ('<span class="cb v">V</span>' if i == vice else "")
     kind = "gk" if POS[i] == 1 else "shirt"
     if has_img(D, CLUB[i], kind):
         gk = f' img {"g" if kind == "gk" else "s"}-{CLUB[i]}" role="img" aria-label="Tröja {esc(tshort(D, i))}'
@@ -5209,9 +5574,13 @@ def shirt_player(D, i, xp, cap=None, vice=None, label=None):
         gk = " gk" if POS[i] == 1 else ""
     flag = " flag" if D.players[i].get("status", "a") != "a" else ""
     sub = label or esc(tshort(D, i))
-    return (f'<div class="p{flag}" data-id="{i}" role="button" tabindex="0" aria-label="{esc(pname(D, i))}, visa detaljer">'
-            f'<div class="shirt{gk}" style="--c:{c}">{badge_}</div>'
-            f'<div class="n">{esc(pname(D, i))}</div><div class="x"><span>{sub}</span> <b>{xp[i]:.1f}</b></div></div>')
+    return (f'<button type="button" class="p{flag}" data-id="{i}" aria-label="{esc(pname(D, i))}, visa detaljer">'
+            f'<span class="shirt{gk}" style="--c:{c}">{badge_}</span>'
+            f'<span class="n">{esc(pname(D, i))}</span><span class="o">{sub}</span><span class="x">{xp[i]:.1f}</span></button>')
+
+
+PITCH_LINES = ('<svg aria-hidden="true" viewBox="0 0 374 420" preserveAspectRatio="none"><g fill="none" stroke="#fff" stroke-opacity=".13" stroke-width="1.5">'
+               '<path d="M92 0V62H282V0M142 0V24H232V0M152 62a40 30 0 0 0 70 0M0 419H374M127 420a60 52 0 0 1 120 0"/></g></svg>')
 
 
 def pitch(D, xi, bench, cap, vice, xp, em=None):
@@ -5231,7 +5600,7 @@ def pitch(D, xi, bench, cap, vice, xp, em=None):
         out += shirt_player(D, b, xp, label=lbl)
     rows += '<div class="benchrow">' + out
     rows += "</div>"
-    return f'<div class="pitch">{rows}</div>'
+    return f'<div class="pitch">{PITCH_LINES}{rows}</div>'
 
 
 def transfer_board(D, o, i, sell):
@@ -5245,15 +5614,11 @@ def transfer_board(D, o, i, sell):
 
 
 def clock_html(sec):
-    """Matchklockan i toppen: dagar och timmar:minuter till deadline (JavaScript räknar ner den)."""
+    """Tid kvar till deadline (JavaScript räknar ner den)."""
     if sec <= 0:
-        return "PASSERAD"
+        return "deadline har passerat"
     d_, h_, m_ = int(sec // 86400), int(sec % 86400 // 3600), int(sec % 3600 // 60)
-    return (f'{d_}<small>D</small> ' if d_ else "") + f'{h_:02d}<i class="col">:</i>{m_:02d}'
-
-
-FLOODLIGHTS = ('<div class="flood" aria-hidden="true"><i class="cone l"></i><i class="cone r"></i>'
-               '<i class="mast l"></i><i class="mast r"></i></div>')
+    return f"{d_} d {h_} h kvar" if d_ else f"{h_} h {m_} min kvar"
 
 
 def transfer_row(D, o, i, sell, done=False, gain=None):
@@ -5263,6 +5628,11 @@ def transfer_row(D, o, i, sell, done=False, gain=None):
 
 
 # ----------------------------------------------------------------------- därför och när
+
+def nfmt_s(v):
+    """Tal med tecken: +4.5"""
+    return f"{v:+.1f}".replace("-", "−")
+
 
 def nfmt(x, d=1):
     """Svenskt decimaltecken."""
@@ -5521,7 +5891,7 @@ def sim_parts(D, S):
                          f'<div class="note">Mest kaptenad i världen {rng}: {esc(vw)}. Sannolikheten bygger på xP, popularitet, '
                          f'världens mallkapten och varje rivals egna kaptensval de senaste {CAP_HIST_GWS} omgångarna.</div>')
     if S["full"]:
-        stats = [(f'{me["vinst"]:.1f}', "%", "Vinstchans"), (f'{me["topp3"]:.0f}', "%", "Topp 3"), (f'{S["med"]}', "", "Trolig slutplats")]
+        stats = [(f'{me["vinst"]:.1f}', "%", "Vinst utan byten"), (f'{me["topp3"]:.0f}', "%", "Topp 3"), (f'{S["med"]}', "", "Trolig slutplats")]
         note = f'I 8 av 10 simuleringar slutar du mellan plats {S["lo"]} och {S["hi"]}.'
     else:
         o = S["n"] - 1
@@ -5613,11 +5983,11 @@ def image_css(D, site_mode):
     return "\n".join(rules)
 
 
-FONT_CSS_URL = "https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Big+Shoulders+Display:wght@700;900&family=Doto:wght@800;900&display=swap"
+FONT_CSS_URL = "https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..800&display=swap"
 FONT_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
 
-FONT_FAMILIES = ("Barlow", "Big Shoulders Display", "Doto")   # Strålkastarkväll (alla OFL, Google Fonts)
+FONT_FAMILIES = ("Archivo",)   # OFL, Google Fonts: ett variabelt typsnitt med både vikt och bredd
 
 
 def font_files():
@@ -5642,11 +6012,13 @@ def font_files():
             faces = []
             for block in css.split("@font-face")[1:]:
                 m_f = re.search(r"font-family:\s*'([^']+)'", block)
-                m_w = re.search(r"font-weight:\s*(\d+)", block)
+                m_w = re.search(r"font-weight:\s*(\d+)(?:\s+(\d+))?", block)
+                m_s = re.search(r"font-stretch:\s*([\d.%]+(?:\s+[\d.%]+)?)", block)
                 m_u = re.search(r"src:\s*url\((https://[^)]+\.woff2)\)", block)
                 if m_f and m_w and m_u and "U+0000-00FF" in block:
                     slug = re.sub(r"[^a-z]+", "-", m_f.group(1).lower()).strip("-")
-                    faces.append({"family": m_f.group(1), "weight": int(m_w.group(1)), "url": m_u.group(1),
+                    faces.append({"family": m_f.group(1), "weight": int(m_w.group(1)), "weight2": int(m_w.group(2) or m_w.group(1)),
+                                  "stretch": m_s.group(1) if m_s else "", "url": m_u.group(1),
                                   "file": f"{slug}-{hashlib.sha1(m_u.group(1).encode()).hexdigest()[:8]}.woff2"})
             os.makedirs(IMG_CACHE, exist_ok=True)
             with open(idx, "w", encoding="utf-8") as fh:
@@ -5665,7 +6037,8 @@ def font_files():
                 data = fetch_bytes(fc["url"], fc["file"])
             got[fc["file"]] = data
         if got[fc["file"]]:
-            out.append({"family": fc["family"], "weight": fc["weight"], "file": fc["file"], "data": got[fc["file"]]})
+            out.append({"family": fc["family"], "weight": fc["weight"], "weight2": fc.get("weight2", fc["weight"]),
+                        "stretch": fc.get("stretch", ""), "file": fc["file"], "data": got[fc["file"]]})
     return out
 
 
@@ -5676,7 +6049,7 @@ def font_css(D, site_mode):
     css, enc, groups = "", {}, {}
     for fc in getattr(D, "fonts", None) or []:
         g = groups.setdefault((fc["family"], fc["file"]), dict(fc, weights=[]))
-        g["weights"].append(fc["weight"])
+        g["weights"] += [fc["weight"], fc.get("weight2", fc["weight"])]
     for fc in groups.values():
         w = min(fc["weights"]), max(fc["weights"])
         fc["weight"] = w[0] if w[0] == w[1] else f"{w[0]} {w[1]}"
@@ -5684,7 +6057,8 @@ def font_css(D, site_mode):
             url = f"fonts/{fc['file']}"
         else:
             url = enc.get(fc["file"]) or enc.setdefault(fc["file"], f"data:font/woff2;base64,{base64.b64encode(fc['data']).decode()}")
-        css += (f'@font-face{{font-family:"{fc["family"]}";font-style:normal;font-weight:{fc["weight"]};font-display:swap;'
+        css += (f'@font-face{{font-family:"{fc["family"]}";font-style:normal;font-weight:{fc["weight"]};'
+                + (f'font-stretch:{fc["stretch"]};' if fc.get("stretch") else "") + 'font-display:swap;'
                 f'src:url({url}) format("woff2")}}')
     return css
 
@@ -5926,6 +6300,9 @@ def source_stats(D, i):
     return out
 
 
+BRK = ["speltid", "mål", "assist", "nolla", "insläppta", "räddningar", "def. bidrag", "bonus", "kort"]
+
+
 def page_data(D, plan, bank, ft):
     """All data som sidans JavaScript behöver (Transfers, Spelare, spelardetalj). Bara prognoser och fakta
     som planeraren redan räknat: inget räknas om i Python när du klickar."""
@@ -5968,6 +6345,11 @@ def page_data(D, plan, bank, ft):
             row["w"] = win
         if p.get("news"):
             row["nw"] = p["news"]
+        det = D.detail.get(i)
+        if det:       # egen modell, nästa omgång: xP per del i ordningen BRK
+            br = [round(det.get(k, 0) * det.get("_avail", 1.0), 2) for k in BRK]
+            if any(br):
+                row["br"] = br
         if i in D.sell:
             row["s"] = D.sell[i]
         if D.ref:
@@ -5999,15 +6381,17 @@ def page_data(D, plan, bank, ft):
     for kind, pl in (getattr(D, "plans", {}) or {"A": plan}).items():
         plans[kind] = {"lbl": PLAN_INFO.get(kind, (kind, ""))[0],
                        "gw": [{"gw": st["gw"], "mv": st["moves"], "ch": st["chip"], "c": st["cap"], "v": st["vice"],
-                               "pts": round(st["pts"], 1), "hits": st["hits"]} for st in pl]}
+                               "pts": round(st["pts"], 2), "hits": st["hits"], "g": round(st["gain"], 1), "bk": st["bank"], "xi": st["xi"], "bn": st["bench"]} for st in pl]}
     return {"gws": gws, "hg": done, "wk": list(WIN_KEYS), "bank": bank, "ft": ft, "hit": HIT_COST, "maxft": D.max_ft, "lim": D.team_limit,
             "sq": list(D.squad), "teams": {t: D.short[t] for t in D.teams},
             "tname": {t: D.teams[t]["name"] for t in D.teams}, "fx": fx, "pl": pls, "plans": plans,
             "league": D.ref["name"] if D.ref else "",
+            "im": [t for t in D.teams if has_img(D, t, "shirt") and has_img(D, t, "gk")],      # lag med riktiga tröjor
+            "tc": {t: TEAM_COLORS.get(D.short[t], "#cfd3dc") for t in D.teams},
             "sk": [[n, SRC_SHORT.get(field_info(D).get(k, {}).get("kalla"), "?"),
                     1 if field_info(D).get(k, {}).get("typ") == "beräknad" else 0] for k, n, _ in SS_KEYS],
             "fccr": FC_CREDIT if getattr(D, "fcat_ok", False) else "",
-            "nfl": NEW_LABEL, "axn": [nm for _, nm, _ in alts_], "axc": alt_credits(D),
+            "nfl": NEW_LABEL, "brk": BRK, "axn": [nm for _, nm, _ in alts_], "axc": alt_credits(D),
             "fcat": fcat_note(D)}
 
 
@@ -6045,6 +6429,7 @@ def plan_parts(D, plan, kind, chip_info, bank, ft, cfg, alts):
         warn += ('<div class="wl">Fria byten är beräknat. Kolla siffran i appen innan du gör flera byten.</div>')
 
     # ---------------------------------------------------------------- gör detta nu
+    nowx = ""
     nowh = f'<div class="card now" data-enter><div class="lbl">Gör så här · GW{gw0}</div>'
     if now["chip"]:
         nowh += f'<div style="margin:8px 0 2px">{chip_badge(now["chip"])}</div>'
@@ -6073,19 +6458,25 @@ def plan_parts(D, plan, kind, chip_info, bank, ft, cfg, alts):
         cells += (f'<div class="led{" r" if now["hits"] else ""}"><b{"" if now["hits"] else " class=mutd"}>{"−" + str(HIT_COST * now["hits"]) if now["hits"] else "0"}</b>'
                   f'<span>minuspoäng{f", netto {net:+.1f} xP" if now["hits"] else ""}</span></div>')
         nowh += f'<div class="gainrow">{cells}</div>'
+    if D.pending:
+        nowx += (f'<div class="wl">Redan gjort: {esc(", ".join(pname(D, t["element_out"]) + " → " + pname(D, t["element_in"]) for t in D.pending))}'
+                 + (f' (−{HIT_COST * D.pending_hits} redan taget)' if getattr(D, "pending_hits", 0) else "") + f'. Fria byten kvar: {ft}, bank {money(bank)}m.</div>')
+    nowx += "".join(f'<div class="wl">Gjorda byten: {esc(err)}. Skriv som i FPL, t.ex. "Silva (BOU)".</div>' for err in getattr(D, "manual_errors", []))
     for t in price_notes(D, plan):
+        nowx += f'<div class="wl">{t}</div>'
         nowh += f'<div class="wl">{t}</div>'
     if not now["moves"] and not now["chip"]:
         nowh += ('<div class="big">Spara bytet</div><div class="s">Inget byte ger tillräckligt just nu. '
                  'Du får ett extra fritt byte nästa omgång.</div>')
         nowh += why_box(explain_step(D, now, alts))
-    how = ('På sidan: tryck <b>Uppdatera nu</b> → <b>Run workflow</b> och skriv bytena i rutan <b>byten</b>, '
+    how = ('På sidan: tryck <b>Uppdatera</b> längst ner → <b>Run workflow</b> och skriv bytena i rutan <b>byten</b>, '
            't.ex. <i>Szoboszlai &gt; Ødegaard, Van Hecke &gt; Muharemović</i>.' if CI else
            'Kör <code>python3 fpl_planer.py</code> (utan snabb) och svara på frågan om gjorda byten, '
            't.ex. <i>Szoboszlai &gt; Ødegaard, Van Hecke &gt; Muharemović</i>.')
-    nowh += (warn + f'<details class="why"><summary>Har du redan gjort byten?</summary><ul class="in"><li>{how}</li>'
-             '<li>FPL visar inte byten före deadline, så planeraren vet inte om dem annars. De gäller fram till deadline.</li>'
-             '</ul></details></div>')
+    how = (f'<details class="why"><summary>Har du redan gjort byten?</summary><ul class="in"><li>{how}</li>'
+           '<li>FPL visar inte byten före deadline, så planeraren vet inte om dem annars. De gäller fram till deadline.</li></ul></details>')
+    nowh += warn + how + '</div>'
+    nowx = f'<div class="card">{nowx}{warn}{how}</div>'
     em0 = {i: em_of(D, i, gw0, 0) for i in now["squad"]}
     lrows, nb = [], 0
     for i in sorted(now["xi"], key=lambda i: (POS[i], -xp0[i])) + list(now["bench"]):
@@ -6102,10 +6493,7 @@ def plan_parts(D, plan, kind, chip_info, bank, ft, cfg, alts):
     pitch_html = (f'<h2>Startelvan <small>GW{gw0} · tryck på en spelare</small></h2>'
                   + pitch(D, now["xi"], now["bench"], now["cap"], now["vice"], xp0, em0)
                   + '<div class="note">Under namnet: förväntade minuter och xP. Bänken i den ordning FPL byter in: '
-                    'B1 först. Målvakt byts bara mot målvakt.</div>'
-                  + f'<details><summary>Elva och bänk som lista <small>xP och minuter</small></summary><div class="in">{lineup}'
-                    f'<div class="note">Min = förväntade minuter GW{gw0}. Start = chans att starta när han är tillgänglig. '
-                    f'Spelar ej = chans att inte spela alls (skada, avstängning, bänk). Prognoser, inte facit.</div></div></details>')
+                    'B1 först. Målvakt byts bara mot målvakt.</div>')
 
     # ---------------------------------------------------------------- plan
     cards = ""
@@ -6168,7 +6556,334 @@ def plan_parts(D, plan, kind, chip_info, bank, ft, cfg, alts):
                 f'<details><summary>Alla kaptenskandidater <small>{len(cands)} st</small></summary><div class="in">{caps}'
                 '<div class="note">En kapten som många har ger säkra poäng. En som få har ger chansen att klättra, och risken att tappa.</div></div></details>')
 
-    return {"now": nowh, "cap": cap_html, "lag": pitch_html, "plan": plan_html}
+    # ---------------------------------------------------------------- veckans byte på Mitt lag
+    if now["moves"]:
+        what = ", ".join(f"{pname(D, o)} ut, {pname(D, i)} in" for o, i in now["moves"])
+        sub = "Bytet är med i laget ovan" if len(now["moves"]) == 1 else "Bytena är med i laget ovan"
+        if now["hits"]:
+            sub += f" · −{HIT_COST * now['hits']} poäng"
+        val = "" if now["chip"] else f"<i>{nfmt_s(now['gain'])} xP</i>"
+    else:
+        what, sub, val = "Spara bytet", "Inget byte ger tillräckligt just nu", ""
+    if now["chip"]:
+        what = f'Spela {CHIP_NAME[now["chip"]]}' + (f": {what}" if now["moves"] else "")
+    week = f'<a class="wk" href="#byten"><div><b>{esc(what)}</b><span>{esc(sub)}</span></div>{val}</a>'
+    listing = (f'<details><summary>Elva och bänk som lista</summary><div class="in">{lineup}'
+               f'<div class="note">Modellens förslag. Min = förväntade minuter GW{gw0}. Start = chans att starta när han är tillgänglig. '
+               f'Spelar ej = chans att inte spela alls. Prognoser, inte facit.</div></div></details>')
+    return {"now": nowh, "nowx": nowx, "cap": cap_html, "lag": pitch_html, "plan": plan_html, "week": week, "list": listing}
+
+
+def assist_data(D, plans, chip_info, vals, alts, sim, upd):
+    """Underlag för coachen och deadlinekollen: förklaringar, chipvärden, läget i ligan och fel i källorna.
+    Allt är sådant planeraren redan räknat ut. Svaren sätts ihop i webbläsaren när du frågar."""
+    out = {"kap": {}, "byt": {}, "strat": {}, "alt": [[round(g, 1), o, i] for g, o, i in alts],
+           "fel": source_problems(D), "tid": datetime.now(timezone.utc).isoformat(timespec="seconds"), "upd": upd,
+           "ftb": bool(D.pending), "chips": [], "kort": {}, "lig": None, "lv": {}}
+    for k, pl in plans.items():
+        now = pl[0]
+        out["kap"][k] = explain_captain(D, pl, now["cap"], now["vice"])
+        out["byt"][k] = [[o, i, explain_move(D, pl, o, i), list(transfer_timing(D, o, i)[:2])] for o, i in now["moves"]]
+        out["strat"][k] = [dict(x, why=[explain_move(D, pl, o, i)[1:] for o, i in x["mv"]],
+                                nar=list(transfer_timing(D, *x["mv"][0])[:2]) if x["mv"] else None)
+                           for x in getattr(D, "strat", {}).get(k, [])]
+        r = ((sim or {}).get("planer") or {}).get(k)
+        if r and sim.get("full"):
+            out["lv"][k] = {"vinst": round(r["vinst"], 1), "topp3": round(r["topp3"]), "plats": round(r["plats"], 1)}
+    for c in chip_info:
+        out["chips"].append({"c": c["chip"], "n": CHIP_NAME[c["chip"]], "fr": c["start"], "till": c["stop"], "gw": c["gw"],
+                             "v": None if c["value"] is None else round(c["value"], 1), "bg": c["best_gw"],
+                             "bv": None if c["best_val"] is None else round(c["best_val"], 1), "sp": round(c["reserve"], 1),
+                             "per": [round(vals[c["chip"]].get(g, 0.0), 1) if c["start"] <= g <= c["stop"] else None for g in D.gws]})
+    R = D.ref
+    if R and R.get("me"):
+        me = R["me"]
+        up = sorted((r for r in R["rows"] if r["rank"] < me["rank"]), key=lambda r: r["rank"])
+        rc = (sim or {}).get("risk")
+        out["lig"] = {"namn": R["name"], "plats": me["rank"], "av": R["n"] + 1 if (sim or {}).get("full") else None,
+                      "upp": up[-1]["total"] - me["total"] if up else 0, "led": up[0]["total"] - me["total"] if up and up[0]["rank"] == 1 else None,
+                      "kvar": len(D.future), "tip": rc["val"] if rc and sim.get("full") else None,
+                      "mal": rc["mal"] if rc else "", "diff": round(rc["diff"], 1) if rc else 0}
+    return out
+
+
+def load_own_log(D):
+    """Dina egna lag i klara omgångar (samma FPL-adress som för aktuella laget): kaptenens poäng, bäst i elvan och bänken."""
+    gws = [h["event"] for h in D.hist.get("current", []) if D.events.get(h["event"], {}).get("finished") and h["event"] in D.live_all]
+    def one(g):
+        try:
+            return g, fetch(f"entry/{D.entry['id']}/event/{g}/picks/", permanent=True)
+        except Exception:
+            return g, None
+    with ThreadPoolExecutor(6) as ex:
+        got = [(g, d) for g, d in ex.map(one, gws) if d and d.get("picks")]
+    D.own_log = []
+    for g, d in sorted(got, key=lambda t: t[0]):
+        tp = lambda i: f(D.live_all[g].get(i, {}).get("total_points"))
+        xi = [x["element"] for x in d["picks"] if x.get("multiplier", 0) >= 1]
+        cap = next((x for x in d["picks"] if x.get("multiplier", 0) >= 2), None) or next((x for x in d["picks"] if x.get("is_captain")), None)
+        if not xi or not cap:
+            continue
+        best = max(xi, key=tp)
+        D.own_log.append({"gw": g, "cap": cap["element"], "cp": tp(cap["element"]), "best": best, "bp": tp(best), "chip": d.get("active_chip"),
+                          "bank": sum(tp(x["element"]) for x in d["picks"] if x.get("position", 0) > 11)})
+    return D.own_log
+
+
+def figur(svg, tips, legend="", note=""):
+    """Diagram med avläsning: tryck på en omgång så visas siffrorna under diagrammet. tips = [(x, bredd, text)]."""
+    H = int(re.search(r'viewBox="0 0 \d+ (\d+)"', svg).group(1))
+    hit = "".join(f'<rect class="hit" x="{x:.1f}" y="0" width="{w:.1f}" height="{H}" data-tip="{esc(t)}"><title>{esc(t)}</title></rect>' for x, w, t in tips)
+    lg = f'<div class="lg">{legend}</div>' if legend else ""
+    return (f'<div class="card fig">{lg}{svg.replace("</svg>", hit + "</svg>")}<div class="rd" aria-live="polite">{esc(tips[-1][2]) if tips else ""}</div>'
+            + (f'<div class="note">{note}</div>' if note else "") + '</div>')
+
+
+def gw_axis(gws, x0, bw, H):
+    n = len(gws)
+    return "".join(f'<text x="{x0 + (k + .5) * bw:.1f}" y="{H - 4}" class="l">{g}</text>' for k, g in enumerate(gws)
+                   if n <= 10 or (k % 3 == 0 and n - 1 - k >= 2) or k == n - 1)
+
+
+def cols_svg(gws, vals, marks, label, two=False):
+    """Staplar per omgång. marks = jämförelsevärde: streck, eller en grå stapel bredvid om two=True."""
+    W, H, pad, top = 340, 150, 18, 18
+    bw = min((W - 4) / len(gws), 70)
+    mx = max([v for v in vals] + [m for m in marks if m is not None] + [1])
+    y = lambda v: H - pad - (H - pad - top) * max(v, 0) / mx
+    out, best = f'<line x1="0" x2="{W}" y1="{H - pad}" y2="{H - pad}" class="ax"/>', vals.index(max(vals))
+    for k, (v, m) in enumerate(zip(vals, marks)):
+        x = 2 + k * bw
+        if two:
+            w = min(bw / 2 - 3, 24)
+            c = x + bw / 2
+            if m is not None:
+                out += (f'<rect x="{c - w - 1:.1f}" y="{y(m):.1f}" width="{w:.1f}" height="{H - pad - y(m):.1f}" rx="3" class="b2"/>'
+                        f'<text x="{c - w / 2 - 1:.1f}" y="{y(m) - 4:.1f}" class="v">{m:.0f}</text>')
+            out += (f'<rect x="{c + 1:.1f}" y="{y(v):.1f}" width="{w:.1f}" height="{H - pad - y(v):.1f}" rx="3" class="b1"/>'
+                    f'<text x="{c + w / 2 + 1:.1f}" y="{y(v) - 4:.1f}" class="v">{v:.0f}</text>')
+            continue
+        out += f'<rect x="{x + 1:.1f}" y="{y(v):.1f}" width="{bw - 2:.1f}" height="{H - pad - y(v):.1f}" rx="3" class="b1"/>'
+        if m is not None:
+            out += f'<line x1="{x + 1:.1f}" x2="{x + bw - 1:.1f}" y1="{y(m):.1f}" y2="{y(m):.1f}" class="wh"/>'
+        if k in (best, len(vals) - 1):
+            out += f'<text x="{x + bw / 2:.1f}" y="{y(max(v, m) if m and m > v and y(v) - y(m) < 16 else v) - 4:.1f}" class="v">{v:.0f}</text>'
+    return f'<svg class="chart" viewBox="0 0 {W} {H}" role="img" aria-label="{esc(label)}">{out}{gw_axis(gws, 2, bw, H)}</svg>', bw
+
+
+LG_DU = '<span><i class="k1"></i>{}</span><span><i class="k2"></i>{}</span>'
+LG_2 = '<span><i class="k1"></i>{}</span><span><i class="k3"></i>{}</span>'
+
+
+def rank_html(D):
+    """Rankingen efter varje omgång. Bäst överst."""
+    cur = [(h["event"], h["overall_rank"]) for h in D.hist.get("current", []) if h.get("overall_rank")]
+    if len(cur) < 2:
+        return ""
+    W, H, pad, top, x0 = 340, 160, 18, 16, 34
+    lo, hi = min(r for _, r in cur), max(r for _, r in cur)
+    sp = max(hi - lo, 1)
+    lo, hi = max(lo - sp * .08, 1), hi + sp * .08
+    bw = (W - x0 - 8) / len(cur)
+    y = lambda r: top + (H - pad - top) * (r - lo) / (hi - lo)
+    X = lambda k: x0 + (k + .5) * bw
+    kort = lambda r: f"{r / 1e6:.1f}M" if r >= 1e6 else f"{r / 1e3:.0f}k" if r >= 1e4 else f"{r:.0f}"
+    g = "".join(f'<line x1="{x0}" x2="{W}" y1="{y(v):.1f}" y2="{y(v):.1f}" class="grid"/><text x="{x0 - 5}" y="{y(v) + 4:.1f}" class="yl">{kort(v)}</text>'
+                for v in (lo + (hi - lo) * t for t in (.08, .5, .92)))
+    best = min(range(len(cur)), key=lambda k: cur[k][1])
+    pts = " ".join(f"{X(k):.1f},{y(r):.1f}" for k, (_, r) in enumerate(cur))
+    dots = "".join(f'<circle cx="{X(k):.1f}" cy="{y(cur[k][1]):.1f}" r="4.5" class="pt"/>' for k in {best, len(cur) - 1})
+    svg = (f'<svg class="chart" viewBox="0 0 {W} {H}" role="img" aria-label="Ranking efter varje omgång">{g}<polyline points="{pts}" class="ln1"/>{dots}'
+           f'<text x="{X(best):.1f}" y="{max(y(cur[best][1]) - 8, 10):.1f}" class="v">{kort(cur[best][1])}</text>{gw_axis([c[0] for c in cur], x0, bw, H)}</svg>')
+    sv = lambda r: f"{r:,}".replace(",", " ")
+    return '<h3>Ranking</h3>' + figur(svg, [(x0 + k * bw, bw, f"GW{e}: plats {sv(r)}") for k, (e, r) in enumerate(cur)],
+                                      note=f"Högre upp är bättre. Bäst: plats {sv(cur[best][1])} efter GW{cur[best][0]}. Omgången som pågår räknas när FPL är klar.")
+
+
+def captain_html(D):
+    log = getattr(D, "own_log", None) or []
+    if not log:
+        return ""
+    svg, bw = cols_svg([r["gw"] for r in log], [r["cp"] for r in log], [r["bp"] for r in log], "Kaptenens poäng per omgång mot bäste spelaren i elvan")
+    nm = lambda i: pname(D, i) if i in D.players else str(i)
+    tips = [(2 + k * bw, bw, f"GW{r['gw']}: {nm(r['cap'])} {r['cp']:.0f} p. Bäst: {nm(r['best'])} {r['bp']:.0f} p") for k, r in enumerate(log)]
+    hit = sum(1 for r in log if r["cp"] >= r["bp"])
+    snitt = sum(r["cp"] for r in log) / len(log)
+    return '<h3>Kaptener</h3>' + figur(svg, tips, LG_DU.format("Din kapten", "Bäst i elvan"),
+        f"Kaptenen var bäst i elvan {hit} av {len(log)} omgångar och tog i snitt {snitt:.1f} poäng, före dubbleringen.")
+
+
+def heltal(v):
+    """Heltal med tecken: +4, −4 eller 0."""
+    v = round(v)
+    return f"+{v}" if v > 0 else f"−{-v}" if v < 0 else "0"
+
+
+def transfer_chart(D):
+    """Dina byten: poäng köpt minus såld, senaste först."""
+    log = [r for r in transfer_log(D) if not r["wc"]]
+    if not log:
+        return ""
+    nm = lambda i: esc(pname(D, i)) if i in D.players else str(i)
+    mx = max([abs(r["pi"] - r["po"]) for r in log] + [1])
+    rows = ""
+    for r in list(reversed(log))[:10]:
+        v = r["pi"] - r["po"]
+        rows += (f'<div class="dv{" m" if v < 0 else ""}"><span>GW{r["gw"]}</span><div><b>{nm(r["out"])} → {nm(r["in"])}</b>'
+                 f'<i style="--w:{50 * abs(v) / mx:.0f}%"></i></div><em>{heltal(v)}</em></div>')
+    plus, tot = sum(1 for r in log if r["pi"] > r["po"]), sum(r["pi"] - r["po"] for r in log)
+    return (f'<h3>Byten</h3><div class="card">{rows}<div class="note">Poäng för den köpta minus den sålda, från bytet tills den köpta såldes eller till nu. '
+            f'{plus} av {len(log)} byten har gett plus, totalt {heltal(tot)} poäng före minuspoäng. Byten med Wildcard och Free Hit räknas inte.</div></div>')
+
+
+def chip_results(D):
+    """Vad de använda chipen gav, räknat ur dina egna lag."""
+    log = {r["gw"]: r for r in getattr(D, "own_log", None) or []}
+    pt = {h["event"]: h["points"] - (h.get("event_transfers_cost") or 0) for h in D.hist.get("current", [])}
+    rows = []
+    for c in sorted(D.hist.get("chips", []), key=lambda c: c["event"]):
+        g, r = c["event"], log.get(c["event"])
+        avg = D.events.get(g, {}).get("average_entry_score")
+        if c["name"] == "bboost" and r:
+            v, t = r["bank"], "poäng från bänken"
+        elif c["name"] == "3xc" and r:
+            v, t = r["cp"], f"extra poäng av {pname(D, r['cap']) if r['cap'] in D.players else 'kaptenen'}"
+        elif g in pt and avg:
+            v, t = pt[g] - avg, f"mot snittet i omgången ({pt[g]} mot {avg})"
+        else:
+            continue
+        rows.append(f'<div class="kv2"><div><b>{esc(CHIP_NAME.get(c["name"], c["name"]))}</b><span>GW{g} · {esc(t)}</span></div><em>{heltal(v)}</em></div>')
+    if not rows:
+        return ""
+    return (f'<h3>Använda chips</h3><div class="card">{"".join(rows)}<div class="note">Bench Boost och Triple Captain = de extra poäng chipet gav. '
+            'Wildcard och Free Hit går inte att mäta exakt, så där visas omgången mot snittet i FPL.</div></div>')
+
+
+def squad_dev(D):
+    """Spelarnas poäng i de senaste omgångarna."""
+    gws = sorted(g for g in D.live_all if g <= D.last_done)[-8:]
+    if not gws:
+        return ""
+    data = {i: [int(f(D.live_all[g].get(i, {}).get("total_points"))) for g in gws] for i in D.squad}
+    mx = max([v for d_ in data.values() for v in d_] + [1])
+    rows = ""
+    for i in sorted(D.squad, key=lambda i: -sum(data[i])):
+        bars = "".join(f'<i style="--h:{max(100 * v / mx, 0):.0f}%"{" class=z" if v <= 1 else ""}><u>{v}</u></i>' for v in data[i])
+        rows += f'<button type="button" class="sq p-lnk" data-id="{i}"><b>{esc(pname(D, i))}</b><span class="spk" aria-hidden="true">{bars}</span><em>{sum(data[i])}</em></button>'
+    return (f'<h3>Spelarnas poäng</h3><div class="card"><div class="sq hd"><b></b><span>GW{gws[0]}–{gws[-1]}</span><em>Summa</em></div>{rows}'
+            '<div class="note">Alla i din nuvarande trupp, även omgångar innan du köpte dem. Tryck på ett namn för profilen.</div></div>')
+
+
+def precision_html(D):
+    """Snittmiss per prognos över de senaste omgångarna, kortast stapel är bäst."""
+    acc = getattr(D, "accuracy", None) or []
+    rows = []
+    for k, n in ACC_SOURCES:
+        v = [r["mae"][k] for r in acc if r["mae"].get(k) is not None]
+        if v:
+            rows.append((n, sum(v) / len(v), len(v)))
+    if len(rows) < 2:
+        return ""
+    mx = max(r[1] for r in rows)
+    bars = "".join(f'<div class="cb-r w{" on" if n in ("Egen", "Samlad") else ""}"><span>{esc(n)}</span><div class="bar"><i style="--w:{100 * v / mx:.0f}%"></i></div><b>{v:.2f}</b></div>'
+                   for n, v, _ in rows)
+    olika = len({r[2] for r in rows}) > 1
+    return (f'<h3>Prognosernas miss</h3><div class="card">{bars}<div class="note">Genomsnittlig miss i poäng per spelare, kortare är bättre. '
+            f'{max(r[2] for r in rows)} omgångar.{" Alla källor finns inte för alla omgångar, så jämförelsen är ungefärlig." if olika else ""}</div></div>')
+
+
+def season_html(D):
+    """Dina poäng per omgång (minuspoängen avdragna) mot snittet i FPL, från din historik."""
+    cur = [(h["event"], h["points"] - (h.get("event_transfers_cost") or 0), h) for h in D.hist.get("current", [])]
+    if not cur:
+        return ""
+    avg = {g: D.events.get(g, {}).get("average_entry_score") for g, _, _ in cur}
+    svg, bw = cols_svg([g for g, _, _ in cur], [p for _, p, _ in cur], [avg[g] for g, _, _ in cur], "Dina poäng per omgång mot snittet")
+    tips = [(2 + k * bw, bw, f"GW{g}: {p} p" + (f", snittet {avg[g]}" if avg[g] else "")) for k, (g, p, _) in enumerate(cur)]
+    over = sum(1 for g, pt, _ in cur if avg[g] and pt > avg[g])
+    hits = sum(h.get("event_transfers_cost") or 0 for _, _, h in cur)
+    bench = sum(h.get("points_on_bench") or 0 for _, _, h in cur)
+    return '<h3>Poäng per omgång</h3>' + figur(svg, tips, LG_DU.format("Du", "Snittet i FPL"),
+        f"Du har slagit snittet {over} av {len(cur)} omgångar. Minuspoäng i år: {hits}. Poäng kvar på bänken: {bench}.")
+
+
+def leagues_html(D):
+    """Din placering i alla privata ligor du är med i. Bara din egen rad: de andra lagen visas inte."""
+    rows = []
+    for l in D.entry.get("leagues", {}).get("classic", []):
+        if l.get("league_type") != "x" or not l.get("entry_rank"):
+            continue
+        d_ = (l.get("entry_last_rank") or l["entry_rank"]) - l["entry_rank"]
+        rows.append([f'<b>{esc(l["name"])}</b>', f'{l["entry_rank"]} av {l.get("rank_count") or "?"}',
+                     f'<span class="{"up" if d_ > 0 else "down"}">{"↑" if d_ > 0 else "↓"} {abs(d_)}</span>' if d_ else "–"])
+    if not rows:
+        return ""
+    return f'<h2>Dina ligor</h2><div class="card">{table(["Liga", "Plats", "Ändring"], rows, num=(1, 2))}</div>'
+
+
+def advice_track(D):
+    """Råden som sparades före deadline jämfört med utfallet, för klara omgångar."""
+    out = []
+    for g in sorted(D.live_all):
+        if g > D.last_done or not D.events.get(g, {}).get("finished"):
+            continue
+        try:
+            with open(os.path.join(HISTORY, f"xp_gw{g}.json"), encoding="utf-8") as fh:
+                h = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        xi, cap, bl = h.get("xi") or [], h.get("cap"), h.get("blend") or {}
+        if len(xi) != 11 or cap not in xi:
+            continue
+        pts = {i: f(D.live_all[g].get(i, {}).get("total_points")) for i in xi}
+        best = max(xi, key=lambda i: pts[i])
+        r = {"gw": g, "xp": sum(f(bl.get(str(i))) for i in xi) + f(bl.get(str(cap))), "p": sum(pts.values()) + pts[cap],
+             "cap": cap, "cp": pts[cap], "best": best, "bp": pts[best], "byten": None}
+        mv = ((h.get("rad") or {}).get("A") or {}).get("byten")
+        if mv:
+            tp = lambda i: f(D.live_all[g].get(i, {}).get("total_points"))
+            r["byten"] = sum(tp(i) - tp(o) for o, i in mv)
+        out.append(r)
+    return out
+
+
+def advice_html(D):
+    log = advice_track(D)
+    head = '<h2>Väntat mot utfall <small>råden före deadline</small></h2>'
+    if not log:
+        return head + '<div class="card mut s">Råden sparas från och med nu och jämförs med utfallet när omgången är klar.</div>'
+    nm = lambda i: esc(pname(D, i)) if i in D.players else str(i)
+    rows = [[f"GW{r['gw']}", f"{r['xp']:.0f}", f"<b>{r['p']:.0f}</b>", f"{nm(r['cap'])} {r['cp']:.0f}", f"{nm(r['best'])} {r['bp']:.0f}",
+             "–" if r["byten"] is None else f"{r['byten']:+.0f}"] for r in reversed(log)]
+    svg, bw = cols_svg([r["gw"] for r in log], [r["p"] for r in log], [r["xp"] for r in log], "Väntade och verkliga poäng för den föreslagna elvan", two=True)
+    tips = [(2 + k * bw, bw, f"GW{r['gw']}: väntat {r['xp']:.0f}, utfall {r['p']:.0f}") for k, r in enumerate(log)]
+    note = ("Utfall = poängen för elvan som planeraren föreslog, med dubbla poäng för kaptenen men utan automatiska byten och chips."
+            + (f" {len(log)} omgångar är för få för att säga hur bra råden är." if len(log) < 8 else ""))
+    return (head + figur(svg, tips, LG_2.format("Utfall", "Väntat"), note)
+            + '<details><summary>Kapten och byten per omgång</summary><div class="in">'
+            + table(["Omg.", "Väntat", "Utfall", "Kapten (p)", "Bäst i elvan", "Byten"], rows, num=(1, 2, 5), cls="stick")
+            + '<div class="note">Byten = poäng för köpta minus sålda samma omgång, sparas från version 5.0.</div></div></details>')
+
+
+def chip_bars(D, chip_info, vals):
+    """Vad varje chip väntas ge per omgång, jämfört med vad det är värt att spara."""
+    out = ""
+    for c in sorted(chip_info, key=lambda c: (c["gw"] or 99, c["start"])):
+        gws = [g for g in D.gws if c["start"] <= g <= c["stop"]]
+        if not gws:
+            continue
+        v = [vals[c["chip"]].get(g, 0.0) for g in gws]
+        mx = max([abs(x) for x in v] + [c["reserve"], 1])
+        bars = "".join(f'<div class="cb-r{" on" if g == c["gw"] else ""}"><span>GW{g}</span><div class="bar"><i style="--w:{100 * max(x, 0) / mx:.0f}%"></i></div><b>{x:+.1f}</b></div>'
+                       for g, x in zip(gws, v))
+        if c["reserve"]:
+            bars += f'<div class="cb-r sp"><span>Spara</span><div class="bar"><i style="--w:{100 * c["reserve"] / mx:.0f}%"></i></div><b>~{c["reserve"]:.1f}</b></div>'
+        out += (f'<div class="card"><div class="cmph"><h3>{CHIP_NAME[c["chip"]]}</h3><span class="s mut">'
+                + (f'förslag GW{c["gw"]}' if c["gw"] else "förslag: spara") + f'</span></div>{bars}</div>')
+    if not out:
+        return ""
+    return (out + '<div class="note">Extra poäng mot att inte spela chipet den omgången. Spara = uppskattat värde senare i samma chipfönster, '
+            'så ett chip bör spelas först när en omgång ger mer än så.</div>')
 
 
 def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None):
@@ -6194,12 +6909,11 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None)
         left = f'<b class="cd" data-cd>{clock_html(sec)}</b>'
     name = e.get("name", "Mitt lag")
     repo = os.environ.get("GITHUB_REPOSITORY", "")
-    upd = (f'<a class="btn upd" href="https://github.com/{esc(repo)}/actions/workflows/fpl.yml">Uppdatera nu</a>'
-           if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) else "")
-    top = (f'<header class="top">{FLOODLIGHTS}<div class="top-in"><div class="k">Gameweek {gw0}</div>'
-           f'<h1>{esc(name)}</h1><div class="toprow"><div class="clock" data-dl="{esc(D.deadline)}"><span>Deadline · {esc(dl)}</span>{left}</div>{upd}</div>'
-           f'<div class="kpis">' + "".join(f'<div class="kpi"><b>{v}</b><span>{esc(l)}</span></div>' for v, l in kpis)
-           + f"</div>{risk_bar(D, sim, level)}</div></header>")
+    upd_url = f"https://github.com/{repo}/actions/workflows/fpl.yml" if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) else ""
+    upd = f'<p><a class="btn ghost" href="{esc(upd_url)}">Uppdatera</a></p>' if upd_url else ""
+    top = (f'<header class="top"><div class="top-in"><div><h1>{esc(name)}</h1>'
+           f'<div class="clock" data-dl="{esc(D.deadline)}">GW{gw0} · {esc(dl)} · {left}</div></div><button type="button" class="upd jsonly" id="dlk" aria-haspopup="dialog">Deadlinekoll</button></div></header>')
+    kpi_html = ('<div class="card big3">' + "".join(f'<div><b>{v}</b><span>{esc(l)}</span></div>' for v, l in kpis) + '</div>')
 
     alt_rows = []
     for g, o, i in alts:
@@ -6213,7 +6927,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None)
     heads = ["Ut", "In", "xP"] + (["EO liga"] if D.ref else []) + ["Ägd"]
     alt_html = (table(heads, alt_rows, num=tuple(range(2, len(heads)))) if alt_rows
                 else "<div class='mut s'>Inga lönsamma byten ryms i budgeten.</div>")
-    alt_html += f"<div class='note'>Bästa enskilda byten med pengarna du har. xP över {nh} omgångar. Låg EO = du kan klättra på honom.</div>"
+    alt_html += f"<div class='note'>Bästa enskilda byten med pengarna du har. xP över {nh} omgångar. Senare omgångar räknas lite lägre här, så talen är mindre än i förslaget överst. Låg EO = du kan klättra på honom.</div>"
     alt_details = f'<details><summary>Andra bra byten <small>{len(alts)} st</small></summary><div class="in">{alt_html}</div></details>'
 
     # ---------------------------------------------------------------- liga
@@ -6271,7 +6985,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None)
             chips_l = ('<h2>Chips i ligan</h2><div class="card">'
                        + esc(", ".join(f"{CHIP_NAME.get(k, k)} ×{v}" for k, v in R["chips"].items()))
                        + f'<div class="note">Använda förra omgången (GW{D.pick_gw}).</div></div>')
-        league_html = (f'<h2>{esc(R["name"])} <small>{R["n"]} lag</small></h2>{P["summary"]}<div class="chalk"></div>{table_html}'
+        league_html = (f'<h2>{esc(R["name"])} <small>{R["n"]} lag</small></h2>{P["summary"]}{table_html}'
                        f'{P["caps"]}{P["diffs"]}{hot}{chips_l}{P["note"]}')
     else:
         league_html = '<div class="card mut">Ingen liga vald. Välj en med python3 fpl_planer.py (utan snabb).</div>'
@@ -6349,7 +7063,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None)
         hist_txt = ('<div class="note">Brukar bli blank: ' + (top_share("blank_share") or "–")
                     + '. Brukar bli dubbel: ' + (top_share("double_share") or "–")
                     + '. Andel av de senaste säsongerna (SquadPilot). Spara Free Hit och Bench Boost till sådana omgångar.</div>')
-    chip_html = (f'<h2>Chips <small>nettovärde mot att spara</small></h2><div class="card">{rows}</div><div class="note">Redan använda: {esc(used)}.</div>{hist_txt}'
+    chip_html = (f'<h2>Chips <small>spela eller vänta</small></h2>{chip_bars(D, chip_info, vals)}<details><summary>Alla chips i korthet</summary><div class="in">{rows}</div></details><div class="note">Redan använda: {esc(used)}.</div>{hist_txt}'
                  f'<details><summary>Chipvärde per omgång</summary><div class="in">{vt}<div class="note">Extra xP mot att inte spela chipet den omgången. '
                  f'Bench Boost = bänkens poäng utöver det som ändå kommer via automatiska byten. Triple Captain = kaptenens extra poäng '
                  f'(vicekaptenen om kaptenen inte spelar). Spara = uppskattat värde senare i samma chipfönster (chips från olika fönster '
@@ -6509,7 +7223,7 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None)
         if issues:
             flags += f'<div class="it"><div>{player_cell(D, i)}<div class="s" style="margin-top:4px">{"<br>".join(issues)}</div></div></div>'
     flags = f'<div class="card list">{flags}</div>' if flags else '<div class="card mut">Inget att anmärka.</div>'
-    keys = ["speltid", "mål", "assist", "nolla", "insläppta", "räddningar", "def. bidrag", "bonus", "kort"]
+    keys = BRK
     brow = []
     for i in sorted(D.squad, key=lambda i: -xp0[i]):
         det = D.detail.get(i, {})
@@ -6557,7 +7271,6 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None)
     seg = "".join(f'<input type="radio" name="pos" id="pos{k}" class="segin"{" checked" if k == 3 else ""}>' for k in (1, 2, 3, 4))
     seg += ('<div class="seg" role="radiogroup" aria-label="Position">'
             + "".join(f'<label for="pos{k}">{POS_NAME[k]}</label>' for k in (1, 2, 3, 4)) + "</div>")
-    chalk = '<div class="chalk"></div>'
 
     # ---------------------------------------------------------------- översikt: bara det viktigaste
     probs = source_problems(D)
@@ -6583,19 +7296,22 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None)
                 f'<div class="r"><div class="odds led {lvl}"><b>{pct(play)}</b></div><div class="s mut">chans att spela</div></div></div>')
     inj_html = (f'<h2>Läkarrummet <small>skador och avstängningar · GW{gw0}</small></h2>'
                 + (f'<div class="card list">{inj}</div>' if inj else '<div class="card mut">Inga skador eller avstängningar i laget.</div>'))
-    tab_ov = (f'<section class="tab" id="ov" aria-label="Översikt">{src_warn}{lv("now")}{lv("cap")}{chip_soon}{inj_html if inj else ""}{lage_html(D, sim)}{src_note}</section>')
-
-    # ---------------------------------------------------------------- laget
-    tab_lag = (f'<section class="tab" id="lag" aria-label="Laget">{lv("lag")}{lv("plan")}{chalk}'
-               f'<h2>Varningar <small>ditt lag</small></h2>{flags}'
-               f'<details><summary>Var poängen kommer ifrån <small>egen modell</small></summary><div class="in">{breakdown}</div></details>'
-               f'{chalk}{my_fx}{chalk}<h2>Säsongen</h2>{summary}</section>')
+    # Mitt lag är startsidan: planen räknas i webbläsaren så att den går att ändra. Utan JavaScript visas modellens elva.
+    n_fl = flags.count('class="it"')
+    tab_lag = (f'<section class="tab" id="lag" aria-label="Mitt lag">{src_warn}<div class="duo"><div><div id="ml" class="jsonly"></div><div class="nojs">{lv("lag")}{lv("week")}{inj_html}</div></div>'
+               f'<div><div id="prio" class="jsonly"></div>{risk_bar(D, sim, level)}'
+               f'<details class="kap"><summary>Kaptensval <small>varför och alternativ</small></summary><div class="in">{lv("cap")}</div></details>'
+               f'<details><summary>Håll koll på <small>{f"{n_fl} spelare" if n_fl else "inget just nu"}</small></summary><div class="in">{flags}</div></details>'
+               f'{lv("list")}'
+               f'<details><summary>Var poängen kommer ifrån <small>egen modell</small></summary><div class="in">{breakdown}</div></details></div></div>'
+               f'{my_fx}{src_note}</section>')
 
     # ---------------------------------------------------------------- transfers
     nojs = '<div class="card mut nojs-msg">Den här delen behöver JavaScript. Öppna sidan i Safari.</div>'
-    tab_byten = (f'<section class="tab" id="byten" aria-label="Transfers"><h2>Prova byten <small>räknas direkt</small></h2>'
+    tab_byten = (f'<section class="tab" id="byten" aria-label="Transfers">{kpi_html}<div class="duo"><div><div class="nojs">{lv("now")}</div><div id="dec" class="jsonly"></div><div class="jsonly">{lv("nowx")}</div></div><div>{risk_bar(D, sim, level)}{chip_soon}</div></div>{lv("plan")}'
+                 f'<h2>Prova byten <small>räknas direkt</small></h2>'
                  f'<div id="tt" class="jsonly"></div>{nojs}'
-                 f'{chalk}{plans_html(D, bank)}{alt_details}{prices_html(D, plan)}{transfer_log_html(D)}</section>')
+                 f'{plans_html(D, bank)}{alt_details}{prices_html(D, plan)}{transfer_log_html(D)}</section>')
 
     # ---------------------------------------------------------------- spelare
     tab_spelare = (f'<section class="tab" id="spelare" aria-label="Spelare"><h2>Spelare <small>xP GW{D.gws[0]}–{D.gws[-1]}</small></h2>'
@@ -6603,30 +7319,30 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None)
 
     # ---------------------------------------------------------------- analys
     subnav = ('<nav class="subnav" aria-label="Analys">'
-              + "".join(f'<a href="#{a}">{t}</a>' for a, t in (("a-liga", "Ligan"), ("a-chips", "Chips"), ("a-difs", "Difs"),
+              + "".join(f'<a href="#{a}">{t}</a>' for a, t in (("a-sas", "Säsongen"), ("a-liga", "Ligan"), ("a-chips", "Chips"), ("a-difs", "Difs"),
                                                                ("a-stat", "Lag"), ("a-fx", "Matcher"), ("a-acc", "Modellen"),
                                                                ("a-src", "Källor")))
               + "</nav>")
     tab_analys = (f'<section class="tab" id="analys" aria-label="Analys">{subnav}'
-                  f'<div class="an" id="a-liga">{league_html}</div><div class="an" id="a-chips">{chip_html}</div>'
+                  f'<div class="an" id="a-sas"><h2>Säsongen</h2>{summary}{season_html(D)}{rank_html(D)}{captain_html(D)}{transfer_chart(D)}{chip_results(D)}{squad_dev(D)}</div><div class="an" id="a-liga">{lage_html(D, sim)}{league_html}{leagues_html(D)}</div><div class="an" id="a-chips">{chip_html}</div>'
                   f'<div class="an" id="a-difs">{seg}<div class="posw">{dif_html}</div></div><div class="an" id="a-stat">{stat_html}</div>'
-                  f'<div class="an" id="a-fx">{fx_html}</div><div class="an" id="a-acc">{acc_block}'
+                  f'<div class="an" id="a-fx">{fx_html}</div><div class="an" id="a-acc">{advice_html(D)}{precision_html(D)}{acc_block}'
                   f'<h3>Backtest <small>tidigare säsonger</small></h3><div class="card">{backtest_html(D)}</div></div>'
                   f'<div class="an" id="a-src"><h2>Datakällor <small>status i den här körningen</small></h2><div class="card">{sources_html(D)}</div></div></section>')
-    ico = {"ov": '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
-           "lag": '<path d="M8 3l4 2 4-2 5 3-2 5-3-1v11H8V10l-3 1-2-5z"/>',
+    ico = {"lag": '<path d="M8 3l4 2 4-2 5 3-2 5-3-1v11H8V10l-3 1-2-5z"/>',
            "byten": '<path d="M4 8h14l-4-4M20 16H6l4 4"/>',
            "spelare": '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
            "analys": '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'}
     tabbar = ('<nav class="tabbar" aria-label="Flikar">'
               + "".join(f'<a href="#{t}" data-t="{t}"><svg viewBox="0 0 24 24" aria-hidden="true">{ico[t]}</svg><span>{n}</span></a>'
-                        for t, n in (("ov", "Översikt"), ("lag", "Laget"), ("byten", "Transfers"), ("spelare", "Spelare"),
+                        for t, n in (("lag", "Mitt lag"), ("byten", "Transfers"), ("spelare", "Spelare"),
                                      ("analys", "Analys")))
-              + '<i class="tabline"></i></nav>')
+              + '<button type="button" id="cob" class="cbtn" aria-label="Fråga coachen" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true">'
+                '<path d="M5 5h14v10h-8l-4 4v-4H5z"/></svg></button></nav>')
     head_links = ('<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="apple-touch-icon.png">'
                   if CI else "")
     stamp = datetime.now(timezone.utc)
-    foot = (f'<div class="foot">FPL-planeraren {VERSION} · Optimerare: {esc(getattr(D, "engine", "snabbsökning"))} · <span data-ts="{stamp.isoformat()}">uppdaterad {sv_dag(stamp, True)}</span>.<br>'
+    foot = (f'<div class="foot">{upd}FPL-planeraren {VERSION} · Optimerare: {esc(getattr(D, "engine", "snabbsökning"))} · <span data-ts="{stamp.isoformat()}">uppdaterad {sv_dag(stamp, True)}</span>.<br>'
             f'xP = förväntade poäng. {("Samlad av egen modell, " + alt_credits(D) + ".") if alt_models(D, own=False) else "Egen modell."}'
             '<details class="why"><summary>Så räknas siffrorna</summary><div class="in">'
             'xP = förväntade poäng från egen modell med FPL:s poängregler: speltid, xG/xA, nollor och insläppta mål från lagens xG, '
@@ -6641,15 +7357,15 @@ def build_report(D, plan, chip_info, vals, bank, ft, cfg, level, alts, sim=None)
             f'Fria byten {"angivet av dig" if cfg.get("_ft_manual") else "beräknat från historiken"}, '
             f'bank {"angiven av dig" if cfg.get("_bank_manual") else "från FPL"}. Planen är ett förslag, inte en garanti. '
             'Sidans storlek: __PAGE_SIZE__.</div></details></div>')
-    data_js = json_script(page_data(D, plan, bank, ft), "pdata")
+    data_js = json_script(dict(page_data(D, plan, bank, ft), **{"as": assist_data(D, plans, chip_info, vals, alts, sim, upd_url)}), "pdata")
     page = f"""<!doctype html><html lang="sv" class="risk-{level}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0a0c0b">
+<meta name="color-scheme" content="dark"><meta name="theme-color" content="#0e1312">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="FPL">{head_links}
 <title>FPL GW{gw0} · {esc(name)}</title><style>{font_css(D, CI)}{CSS}{image_css(D, CI)}</style></head><body>{top}<main>
-{tab_ov}{tab_lag}{tab_byten}{tab_spelare}{tab_analys}{foot}
-</main>{tabbar}<div id="dlg" class="dlg" hidden></div>{data_js}<script>{JS}</script></body></html>"""
+{tab_lag}{tab_byten}{tab_spelare}{tab_analys}{foot}
+</main>{tabbar}<div id="sheet" class="sheet" hidden></div><div id="cs" class="sheet" hidden></div><div id="dlg" class="dlg" hidden></div>{data_js}<script>{JS}</script></body></html>"""
     size = len(page.encode("utf-8"))
     data_kb = len(data_js.encode("utf-8")) / 1024
     return page.replace("__PAGE_SIZE__", f"{size / 1024:.0f} kB, varav {data_kb:.0f} kB spelardata (JSON)")
@@ -6852,6 +7568,7 @@ def main():
     if D.ref:
         print(f"Simulerar ligan {SIM_RUNS} gånger ...")
         sim = safe(simulate_league, D, plan, SIM_RUNS, 16, D.plans)    # ett fel stoppar inte rapporten och syns under Datakällor
+    safe(load_own_log, D)
     D.images = safe(team_images, D) or {}
     D.fonts = safe(font_files) or []
     write_output(D, build_report(D, plan, info, vals, bank, ft, cfg, level, alts, sim))
