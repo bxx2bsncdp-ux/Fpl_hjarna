@@ -133,9 +133,9 @@
    "matcher": 19,
    "faktiska": 5,
    "modell_lag": 4.4,
-   "modell_mv": 4.5,
+   "modell_mv": 4.6,
    "mv": "Pickford",
-   "skillnad": -0.5
+   "skillnad": -0.4
   },
   {
    "lag": "TOT",
